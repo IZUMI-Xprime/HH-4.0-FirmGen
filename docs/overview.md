@@ -1,0 +1,55 @@
+# Carrier-safe idle interim image
+
+## Current implementation
+The GPIO14 diagnostic has been removed. Application initialization configures servo GPIO9/15/16/0/7 as floating inputs, limit inputs GPIO8/6/17/18/14 as inputs with pull-ups, and external GPIO23 as an output held LOW (LED OFF). No PWM, I2C, UART0 or telemetry task is started. The integration stage below adds bounded USB command processing. Runtime ESP logging is suppressed before GPIO initialization. main/board_pins.h checks the fixed carrier pin map for collisions and prevents moving the LED away from GPIO23.
+
+This is an interim non-actuating integration image, NOT the requested full hand controller. Its limited implemented behavior and remaining gaps are detailed below. GPIO initialization failures return silently; structured error reporting remains to be implemented. Bootloader/ROM output has not been suppressed, so JSON-only transport from reset is NOT established.
+
+## Evidence and deployment state
+The interim application compiled successfully with ESP-IDF v5.5 for ESP32-C6. It has NOT been flashed. The last flashed image is still the GPIO14 output diagnostic; keep the carrier disconnected until a safe replacement has been flashed and checked. Compilation does not change the board.
+
+## Integration progress (not production-ready)
+Added portable hand_core state with debounced input qualification, AUTO attachment, directional limit checks, latched emergency stop, contact/overcurrent qualification and camera timeout handling. Only input and current paths are currently called by firmware; target/estop/camera APIs are not yet connected to protocol commands. No trajectory/PWM output is enabled.
+
+Added ADC1 adapter with five curve-fitting calibration handles, four calibrated voltage samples per channel, weak pull-downs and portable median-3/moving-average-4/EMA filtering. Missing calibration or read failures mark current invalid; no plausible replacement sample is supplied to authorize motion. The filter module has not been host-tested.
+
+USB driver is now installed with 4096-byte RX and 8192-byte TX buffers. A bounded line collector drains overlong frames through newline, then returns FRAME_TOO_LONG. PING requests using the `command` key receive pong; other commands currently receive NOT_READY. A fixed 16 KiB cJSON request arena avoids system heap use during processing; parsing depth is bounded to eight containers. cJSON hooks are process-global and owned exclusively by this stage. IDs are semantically serialized by cJSON, not echoed byte-for-byte; verbatim preservation is still owed. Partial TX writes retain the remaining suffix and defer parsing the next request. There is no periodic telemetry yet.
+
+The single task requests 10 ms releases and subscribes to a 5000 ms watchdog. ADC, input processing and bounded RX/TX polling run in that task. Loop timing has not been measured; deadline misses skip catch-up releases. Driver setup allocates SDK resources once; the loop does not request dynamic memory. Setup failures currently return silently, so structured startup errors are still owed.
+
+The final integration source, including the parser nesting guard, passed syntax checks and a full ESP-IDF target build. No host tests or new hardware observations exist. This remains a deliberately non-actuating intermediate image.
+
+## Latest integration checkpoint
+The latest source passed a full ESP-IDF build. Runtime now emits an intermediate 100 ms status snapshot when TX is available, with actual filtered current (null on invalid sampling), debounced inputs, presence and protection state. Frames explicitly state controller_ready=false; the complete required telemetry schema is not yet implemented. A blocked USB host can delay status and command processing; no real-time ESTOP latency guarantee has been established.
+
+Dispatch now handles HELLO, PING, global ESTOP/CLEAR_ESTOP, global STOP/DISABLE/RELAX, global RESET_FAULT, SET_MODE to SAFE only, SET_FINGER_MODE, SET_FINGER_SELECTION and RESCAN_FINGERS. Invalid known-source fields are rejected except emergency stop remains accepted defensively. Literal top-level id token bytes are copied, preserving large integer spelling; escaped key spellings and duplicate-key behavior still need comprehensive validation. RESET_FAULT checks valid current below the scaled warning limit for all available channels. No per-finger command selectors have been integrated yet.
+
+GPIO23 implements status phases (SAFE OFF, fault/camera loss 1 Hz, ESTOP 5 Hz). Portable reference stepping supports linear/trapezoid/discrete scurve calculations but is NOT called by the control task. The scurve implementation clamps arrival derivatives and is not yet a fully validated jerk-limited trajectory. hand_pwm provides a lazy LEDC adapter; runtime invokes only relaxed=true, so its attachment/write path is intentionally unreachable until motion integration is completed. No ENABLE command succeeds and no servo pulses are generated by this source.
+
+Adaptive baseline uses alpha=0.001 per control update only while stationary, no contact/fault, no pending contact and no warning. No host tests or physical checks have run for these changes. The board still holds the old GPIO14 diagnostic; nothing has been flashed during controller work.
+
+## Motion integration checkpoint (supersedes non-actuating checkpoints above)
+The latest target build passed after connecting hand_core_step to the actual elapsed millisecond interval and applying relaxed/available output state through hand_pwm. This source can now produce servo pulses only after an accepted MANUAL/CAMERA mode switch and global ENABLE. Boot remains SAFE/relaxed. ENABLE requires at least one available channel and valid current/input state without latched faults. A first attachment commands the configured open-angle reference; there is no physical position feedback, so a servo may move immediately on ENABLE. Disconnect servo power until reviewed bench validation is authorized.
+
+SET_POSITION (`finger`, `position`) and SET_POSITIONS (`positions` array of five angles) validate targets in a candidate state before committing; OPEN/CLOSE apply all available fingers. Only manual/system in MANUAL and camera in CAMERA are accepted motion sources in this stage. Camera acceptance refreshes the timeout. SET_GRIP_PROFILE implements the three specified scales; SET_PROFILE accepts linear/trapezoid only, not provisional scurve. GET_STATUS/GET_CURRENT acknowledge then request a snapshot after the response. Camera hold stops trajectories while preserving enable; stop also disables. Camera events are still missing.
+
+Limit direction is taken from current trajectory velocity rather than the target delta, including reversals. A permitted retreat resets residual derivatives. DISABLE/fault hold existing pulses; RELAX suppresses pulses. PWM errors latch fault and request relax. Invalid elapsed intervals hold references. These behaviors have only compiled; host boundary/failure execution is still owed. Ordinary PWM updates do not allocate, but first timer/channel attachment uses SDK setup and may allocate in the loop: the no-allocation control-loop requirement is NOT yet met.
+
+Telemetry now reflects actual enabled/relaxed/moving state and open-loop reference estimates; controller_ready remains false because integration is incomplete. The image has not been flashed. Neither physical safety nor dashboard compatibility is established.
+
+## RAM library/calibration checkpoint
+Latest source builds successfully. Added hand_poses portable library with six specified built-ins and eight custom RAM slots, bounded names, immutable built-ins, finite 0..1 fractions and validated insertion/deletion. LIST_GESTURES serializes occupied entries; SAVE_POSE captures current reference fractions; DELETE_POSE removes custom entries; LOAD_POSE validates all available targets before commit. Playback remains NOT_READY: library availability does not establish 700 ms gesture execution.
+
+Added CALIBRATION mode and RAM operations using `finger` (1..5), `action` and `value`: set_open/set_closed in current angular bounds; set_current_baseline only with valid sampling and no motion; set_force_calibration accepts positive N/A gain; clear_force_calibration clears it. set_limits uses min_angle/max_angle, rejects limits excluding current reference or open/closed presets. SET_SPEED uses `finger`/`value` in degrees/s up to that finger's maximum. JOG uses `finger`/`delta` in degrees. The actual dashboard request shapes have not been checked against backend source; compatibility remains owed.
+
+Telemetry reflects RAM calibration flags, angular bounds/presets and speed. estimated_force_n intentionally remains null pending integration of calibrated force reporting. All calibration is reset on power cycle. Runtime measured position still does not exist. Motion checks per-finger configured limits both on target acceptance and after trajectory stepping. This remains compiler-checked only, not host-tested or mechanically validated.
+
+## Gesture and configuration checkpoint
+The latest target build passed. GET_CONFIG now returns an intermediate config response including ADC facts, LED assignment, selection mode, attached list and current per-finger limits/presets/speed. Telemetry adds per-finger pin identifiers from app_config.h. Complete required config/telemetry field coverage remains owed.
+
+GESTURE and DIGITAL_TWIN mode transitions are accepted; twin source motion is allowed only in DIGITAL_TWIN. PLAY_GESTURE validates the named RAM/built-in pose and all available targets before committing. It uses the ordinary rate-limited trajectories, reports playing for at least 700 ms and until all trajectories arrive. This does NOT yet satisfy the requested fixed 700 ms trajectory duration; it deliberately does not violate speed limits to force an arrival. Limit edges cancel all gesture trajectories. Stop/mode changes/ESTOP cancel playback; available-channel faults/disable cancel it during control processing. Gesture start/finish/cancel events remain unimplemented. A channel detaching mid-gesture and backpressure-related command latency still need dedicated tests.
+
+No host tests, dashboard integration checks or physical tests have run. No controller image has been flashed. The old GPIO14 diagnostic remains on COM8; keep the hand carrier disconnected. Do not interpret compilation or controller_ready=false as motor safety qualification.
+
+## Remaining implementation
+Complete motion planning and LEDC output ownership, connect all protocol commands to source/mode arbitration and safety APIs, implement complete telemetry/events, manual selection/rescan, gestures and RAM calibration, add adaptive baseline and configurable loss behavior, suppress boot output, preserve IDs verbatim, and validate watchdog/deadline behavior. Replace the interim entry/header names during that integration. Host behavior tests, dashboard integration, boot stream checks and physical acceptance remain unperformed. The historical tests reported by reference PDFs cover a different Arduino firmware, not this ESP-IDF application.
