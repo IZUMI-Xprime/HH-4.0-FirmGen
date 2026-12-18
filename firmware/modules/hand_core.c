@@ -206,19 +206,7 @@ hand_result_t hand_core_target(hand_core_t *hand, uint32_t index, float target_d
         return HAND_DISABLED;
     }
     const float delta_deg = target_deg - finger->commanded_deg;
-    if (finger->limit && (delta_deg != 0.0F) &&
-        ((finger->limit_direction == 0) ||
-         ((delta_deg > 0.0F) && (finger->limit_direction > 0)) ||
-         ((delta_deg < 0.0F) && (finger->limit_direction < 0))))
-    {
-        return HAND_LIMIT;
-    }
-    if (finger->limit)
-    {
-        /* A permitted retreat must not inherit velocity pointing into the stop. */
-        finger->trajectory.velocity_deg_s = 0.0F;
-        finger->trajectory.acceleration_deg_s2 = 0.0F;
-    }
+    /* Presence contacts never impose a directional travel restriction. */
     finger->target_deg = target_deg;
     finger->trajectory.target_deg = target_deg;
     finger->moving = delta_deg != 0.0F;

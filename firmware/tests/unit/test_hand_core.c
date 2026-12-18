@@ -87,6 +87,20 @@ int main(void)
     assert(!hand.fingers[0].attached && !hand.fingers[0].available);
     assert(!hand.fingers[0].enabled && hand.fingers[0].relaxed);
     assert(!hand.fingers[0].limit && hand.fingers[0].limit_direction == 0);
+    hand_core_init(&hand, 0U);
+    const bool inserted[5] = {true,false,false,false,false};
+    const bool released[5] = {false,false,false,false,false};
+    hand_core_inputs(&hand, inserted, 0U);
+    hand_core_inputs(&hand, inserted, 20U);
+    assert(hand.fingers[0].attached && !hand.fingers[0].limit);
+    hand.fingers[0].enabled = true; hand.fingers[0].relaxed = false;
+    hand_core_inputs(&hand, released, 30U);
+    hand_core_inputs(&hand, released, 50U);
+    assert(!hand.fingers[0].attached && !hand.fingers[0].available);
+    assert(!hand.fingers[0].enabled && hand.fingers[0].relaxed && !hand.fingers[0].limit);
+    hand_core_inputs(&hand, inserted, 60U);
+    hand_core_inputs(&hand, inserted, 80U);
+    assert(hand.fingers[0].attached && !hand.fingers[0].limit && !hand.fingers[0].enabled);
     puts("PASS core: SAFE, debounce wrap/boundary, target validation, fault 119/120ms, isolation, ESTOP, camera hold/stop 750/751ms, presence-only limit inputs");
     return 0;
 }
