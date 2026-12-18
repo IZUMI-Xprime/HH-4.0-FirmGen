@@ -13,12 +13,13 @@ static const float CONTACT_RELEASE_RATIO = 0.65F;
 static const float BASELINE_ADAPT_ALPHA = 0.001F;
 static const float MOVEMENT_AVERAGE_ALPHA = 0.05F;
 
+/* Open 180 deg, closed 140 deg: each servo has a 40 deg swing. */
 const hand_defaults_t hand_defaults[HAND_FINGERS] = {
-    {150,35,70,120,220,360,1000,1800,0.060F,0.040F,0.50F,0.70F},
-    {160,25,80,140,260,420,1200,2200,0.060F,0.035F,0.50F,0.70F},
-    {160,20,80,140,260,420,1200,2200,0.060F,0.035F,0.50F,0.70F},
-    {155,30,75,130,240,400,1100,2000,0.055F,0.035F,0.45F,0.65F},
-    {150,35,70,120,220,380,1000,1900,0.050F,0.030F,0.40F,0.60F}
+    {180,140,70,120,220,360,1000,1800,0.060F,0.040F,0.50F,0.70F},
+    {180,140,80,140,260,420,1200,2200,0.060F,0.035F,0.50F,0.70F},
+    {180,140,80,140,260,420,1200,2200,0.060F,0.035F,0.50F,0.70F},
+    {180,140,75,130,240,400,1100,2000,0.055F,0.035F,0.45F,0.65F},
+    {180,140,70,120,220,380,1000,1900,0.050F,0.030F,0.40F,0.60F}
 };
 
 /* Hold the planner reference without changing attachment or fault ownership. */
@@ -57,7 +58,7 @@ void hand_core_init(hand_core_t *hand, uint32_t now_ms)
         finger->grip = HAND_GRIP_NORMAL;
         finger->open_deg = hand_defaults[index].open_deg;
         finger->closed_deg = hand_defaults[index].closed_deg;
-        finger->min_deg = 0.0F;
+        finger->min_deg = 140.0F;
         finger->max_deg = 180.0F;
         finger->speed_deg_s = hand_defaults[index].speed_deg_s;
         finger->accel_deg_s2 = hand_defaults[index].accel_deg_s2;

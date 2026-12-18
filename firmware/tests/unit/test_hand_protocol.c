@@ -80,26 +80,26 @@ int main(void)
     assert(hand.fingers[0].grip == HAND_GRIP_FIRM && hand.fingers[4].grip == HAND_GRIP_FIRM);
 
     /* Motion commands and JOG clamping. */
-    assert(send("{\"command\":\"SET_POSITION\",\"finger\":2,\"position\":60,\"id\":12}", 0U) > 0U);
-    assert(has("\"ok\":true") && has("\"value\":60.0000") && hand.fingers[1].target_deg > 59.9F);
+    assert(send("{\"command\":\"SET_POSITION\",\"finger\":2,\"position\":160,\"id\":12}", 0U) > 0U);
+    assert(has("\"ok\":true") && has("\"value\":160.0000") && hand.fingers[1].target_deg > 159.9F);
     assert(send("{\"command\":\"SET_POSITION\",\"finger\":2,\"position\":190,\"id\":13}", 0U) > 0U);
     assert(has("OUT_OF_RANGE"));
     assert(send("{\"command\":\"JOG\",\"finger\":2,\"delta\":50,\"id\":14}", 0U) > 0U);
-    assert(has("\"value\":110.0000") && hand.fingers[1].target_deg > 109.9F);
+    assert(has("\"value\":180.0000") && hand.fingers[1].target_deg > 179.9F);
     assert(send("{\"command\":\"JOG\",\"finger\":2,\"delta\":180,\"id\":15}", 0U) > 0U);
     assert(has("\"value\":180.0000"));
     assert(send("{\"command\":\"JOG\",\"finger\":2,\"delta\":181,\"id\":16}", 0U) > 0U);
     assert(has("OUT_OF_RANGE"));
     hand.fingers[4].enabled = false;
-    assert(send("{\"command\":\"SET_POSITIONS\",\"positions\":[10,20,30,40,50],\"id\":17}", 0U) > 0U);
-    assert(has("\"value\":4") && hand.fingers[0].target_deg < 10.1F && hand.fingers[4].target_deg > 149.0F);
-    assert(send("{\"command\":\"SET_POSITIONS\",\"positions\":[10,20,30,40,190],\"id\":18}", 0U) > 0U);
+    assert(send("{\"command\":\"SET_POSITIONS\",\"positions\":[140,150,160,170,180],\"id\":17}", 0U) > 0U);
+    assert(has("\"value\":4") && hand.fingers[0].target_deg < 140.1F && hand.fingers[4].target_deg > 179.9F);
+    assert(send("{\"command\":\"SET_POSITIONS\",\"positions\":[140,150,160,170,190],\"id\":18}", 0U) > 0U);
     assert(has("OUT_OF_RANGE"));
     hand.fingers[4].enabled = true;
     assert(send("{\"command\":\"OPEN\",\"finger\":2,\"id\":19}", 0U) > 0U);
-    assert(has("\"value\":1") && hand.fingers[1].target_deg > 159.9F);
+    assert(has("\"value\":1") && hand.fingers[1].target_deg > 179.9F);
     assert(send("{\"command\":\"CLOSE\",\"finger\":2,\"id\":20}", 0U) > 0U);
-    assert(has("\"ok\":true") && hand.fingers[1].target_deg < 25.1F);
+    assert(has("\"ok\":true") && hand.fingers[1].target_deg < 140.1F);
     assert(send("{\"command\":\"OPEN\",\"finger\":6,\"id\":21}", 0U) > 0U);
     assert(has("INVALID_ARGUMENT"));
 
@@ -168,19 +168,19 @@ int main(void)
 
     /* Calibration actions use the shared protocol shape. */
     ready_hand(&hand, HAND_CALIBRATION);
+    hand.fingers[0].commanded_deg = 180.0F;
+    hand.fingers[0].trajectory.position_deg = 180.0F;
+    assert(send("{\"command\":\"CALIBRATE\",\"finger\":1,\"action\":\"set_open\",\"id\":31}", 0U) > 0U);
+    assert(has("\"value\":180.0000") && hand.fingers[0].open_calibrated && !hand.fingers[0].closed_calibrated);
     hand.fingers[0].commanded_deg = 140.0F;
     hand.fingers[0].trajectory.position_deg = 140.0F;
-    assert(send("{\"command\":\"CALIBRATE\",\"finger\":1,\"action\":\"set_open\",\"id\":31}", 0U) > 0U);
-    assert(has("\"value\":140.0000") && hand.fingers[0].open_calibrated && !hand.fingers[0].closed_calibrated);
-    hand.fingers[0].commanded_deg = 40.0F;
-    hand.fingers[0].trajectory.position_deg = 40.0F;
     assert(send("{\"command\":\"CALIBRATE\",\"finger\":1,\"action\":\"set_closed\",\"id\":32}", 0U) > 0U);
     assert(hand.fingers[0].closed_calibrated);
     assert(hand_protocol_telemetry(output, sizeof(output), 70U) > 0U);
     assert(has("\"calibrated\":true") && has("\"calibration_status\":\"calibrated\""));
-    assert(send("{\"command\":\"CALIBRATE\",\"finger\":1,\"action\":\"set_limits\",\"min\":20,\"max\":170,\"id\":33}", 0U) > 0U);
-    assert(has("\"ok\":true") && hand.fingers[0].min_deg > 19.9F && hand.fingers[0].max_deg < 170.1F);
-    assert(send("{\"command\":\"CALIBRATE\",\"finger\":1,\"action\":\"set_limits\",\"min\":60,\"max\":170,\"id\":34}", 0U) > 0U);
+    assert(send("{\"command\":\"CALIBRATE\",\"finger\":1,\"action\":\"set_limits\",\"min\":140,\"max\":180,\"id\":33}", 0U) > 0U);
+    assert(has("\"ok\":true") && hand.fingers[0].min_deg > 139.9F && hand.fingers[0].max_deg < 180.1F);
+    assert(send("{\"command\":\"CALIBRATE\",\"finger\":1,\"action\":\"set_limits\",\"min\":160,\"max\":180,\"id\":34}", 0U) > 0U);
     assert(has("LIMIT_VIOLATION"));
     hand.fingers[0].moving = true;
     assert(send("{\"command\":\"CALIBRATE\",\"finger\":1,\"action\":\"set_current_baseline\",\"id\":35}", 0U) > 0U);
@@ -213,7 +213,7 @@ int main(void)
     ready_hand(&hand, HAND_GESTURE);
     assert(send("{\"command\":\"PLAY_GESTURE\",\"name\":\"pointing\",\"source\":\"gesture\",\"id\":45}", 0U) > 0U);
     assert(has("\"ok\":true") && hand.gesture_playing && strcmp(hand.active_gesture, "pointing") == 0);
-    assert(hand.fingers[0].target_deg < 36.0F && hand.fingers[1].target_deg > 159.0F);
+    assert(hand.fingers[0].target_deg < 140.1F && hand.fingers[1].target_deg > 179.9F);
     hand_protocol_poll_events(90U);
     bool started = false;
     while (hand_protocol_event(output, sizeof(output), 91U) > 0U)
@@ -231,7 +231,7 @@ int main(void)
     assert(has("\"mode\":\"CAMERA\"") && !hand.camera_lost && hand.camera_ms == 0U);
     assert(send("{\"command\":\"SET_POSITION\",\"finger\":1,\"position\":100,\"source\":\"manual\",\"id\":48}", 0U) > 0U);
     assert(has("WRONG_MODE"));
-    assert(send("{\"command\":\"SET_POSITION\",\"finger\":1,\"position\":100,\"source\":\"camera\",\"id\":49}", 0U) > 0U);
+    assert(send("{\"command\":\"SET_POSITION\",\"finger\":1,\"position\":160,\"source\":\"camera\",\"id\":49}", 0U) > 0U);
     assert(has("\"ok\":true") && hand.camera_ms == 0U);
 
     /* E-stop reason, clear preconditions and BUSY/no-mutation admission. */
