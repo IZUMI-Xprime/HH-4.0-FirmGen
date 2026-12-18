@@ -1,5 +1,6 @@
 /* Portable carrier presence, directional limits and per-finger current protection. */
 #include "hand_core.h"
+#include <stdio.h>
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
@@ -10,6 +11,7 @@ static const uint32_t OVERCURRENT_HOLD_MS = 120U;
 static const uint32_t CAMERA_TIMEOUT_MS = 750U;
 static const float CONTACT_RELEASE_RATIO = 0.65F;
 static const float BASELINE_ADAPT_ALPHA = 0.001F;
+static const float MOVEMENT_AVERAGE_ALPHA = 0.05F;
 
 const hand_defaults_t hand_defaults[HAND_FINGERS] = {
     {150,35,70,120,220,360,1000,1800,0.060F,0.040F,0.50F,0.70F},
@@ -29,6 +31,7 @@ static void hand_core_hold(hand_finger_t *finger)
     finger->trajectory.velocity_deg_s = 0.0F;
     finger->trajectory.acceleration_deg_s2 = 0.0F;
     finger->trajectory.moving = false;
+    finger->gesture_speed_deg_s = 0.0F;
 }
 
 void hand_core_init(hand_core_t *hand, uint32_t now_ms)
@@ -41,23 +44,26 @@ void hand_core_init(hand_core_t *hand, uint32_t now_ms)
     hand->mode = HAND_SAFE;
     hand->scan_pending = true;
     hand->camera_ms = now_ms;
-    hand->speed_scale = 0.80F;
-    hand->current_scale = 0.80F;
     for (uint32_t index = 0U; index < HAND_FINGERS; ++index)
     {
         hand_finger_t *finger = &hand->fingers[index];
         finger->relaxed = true;
+        finger->selected = true;
         finger->commanded_deg = hand_defaults[index].open_deg;
         finger->target_deg = finger->commanded_deg;
         finger->trajectory.position_deg = finger->commanded_deg;
         finger->trajectory.target_deg = finger->commanded_deg;
         finger->profile = HAND_TRAPEZOID;
+        finger->grip = HAND_GRIP_NORMAL;
         finger->open_deg = hand_defaults[index].open_deg;
         finger->closed_deg = hand_defaults[index].closed_deg;
         finger->min_deg = 0.0F;
         finger->max_deg = 180.0F;
         finger->speed_deg_s = hand_defaults[index].speed_deg_s;
+        finger->accel_deg_s2 = hand_defaults[index].accel_deg_s2;
+        finger->jerk_deg_s3 = hand_defaults[index].jerk_deg_s3;
         finger->baseline_a = hand_defaults[index].idle_a;
+        finger->movement_a = hand_defaults[index].idle_a;
         finger->candidate_ms = now_ms;
     }
 }
@@ -109,6 +115,7 @@ void hand_core_inputs(hand_core_t *hand, const bool low[HAND_FINGERS], uint32_t 
             finger->limit = true;
             if (hand->gesture_playing)
             {
+                memcpy(hand->gesture_cancel_reason, "limit", 6U);
                 hand->gesture_playing = false;
                 hand->active_gesture[0] = '\0';
                 for (uint32_t other = 0U; other < HAND_FINGERS; ++other)
@@ -148,6 +155,7 @@ void hand_core_current(hand_core_t *hand, uint32_t index, float current_a, bool 
         finger->peak_a = current_a;
     }
     const hand_defaults_t *defaults = &hand_defaults[index];
+    const float current_scale = hand_grip_current_scale(finger->grip);
     const float deviation_a = fmaxf(0.0F, current_a - finger->baseline_a);
     if (deviation_a > defaults->contact_delta_a)
     {
@@ -169,14 +177,18 @@ void hand_core_current(hand_core_t *hand, uint32_t index, float current_a, bool 
             finger->contact = false;
         }
     }
-    finger->warning = current_a >= defaults->warn_a * hand->current_scale;
+    finger->warning = current_a >= defaults->warn_a * current_scale;
     if (!finger->moving && !finger->contact && !finger->fault &&
         !finger->contact_pending && !finger->warning)
     {
         /* Slow 10-second-scale adaptation at 100 Hz avoids absorbing contact steps. */
         finger->baseline_a += BASELINE_ADAPT_ALPHA * (current_a - finger->baseline_a);
     }
-    if (current_a >= defaults->max_a * hand->current_scale)
+    else if (finger->moving && !finger->contact && !finger->fault)
+    {
+        finger->movement_a += MOVEMENT_AVERAGE_ALPHA * (current_a - finger->movement_a);
+    }
+    if (current_a >= defaults->max_a * current_scale)
     {
         if (!finger->overcurrent_pending)
         {
@@ -220,7 +232,7 @@ hand_result_t hand_core_target(hand_core_t *hand, uint32_t index, float target_d
     {
         return HAND_NOT_READY;
     }
-    if (!finger->enabled)
+    if (!finger->enabled || finger->relaxed)
     {
         return HAND_DISABLED;
     }
@@ -265,10 +277,9 @@ void hand_core_step(hand_core_t *hand, uint32_t elapsed_ms)
             continue;
         }
         finger->trajectory.target_deg = finger->target_deg;
-        const hand_defaults_t *defaults = &hand_defaults[index];
+        const float active_speed = finger->speed_deg_s * hand_grip_speed_scale(finger->grip);
         const bool valid = hand_motion_step(&finger->trajectory, finger->profile, elapsed_ms,
-            finger->speed_deg_s * hand->speed_scale, defaults->accel_deg_s2,
-            defaults->jerk_deg_s3);
+            active_speed, finger->accel_deg_s2, finger->jerk_deg_s3);
         if (!valid)
         {
             finger->fault = true;
@@ -286,24 +297,40 @@ void hand_core_step(hand_core_t *hand, uint32_t elapsed_ms)
         }
         finger->commanded_deg = finger->trajectory.position_deg;
         finger->moving = finger->trajectory.moving;
+        if (!finger->moving)
+        {
+            finger->gesture_speed_deg_s = 0.0F;
+        }
     }
 }
 
-void hand_core_estop(hand_core_t *hand)
+void hand_core_estop_reason(hand_core_t *hand, const char *reason)
 {
     if (hand == NULL)
     {
         return;
     }
+    if (hand->gesture_playing)
+    {
+        memcpy(hand->gesture_cancel_reason, "estop", 6U);
+    }
     hand->estop = true;
+    hand->camera_lost = false;
     hand->gesture_playing = false;
     hand->active_gesture[0] = '\0';
     hand->mode = HAND_SAFE;
+    const char *text = (reason != NULL && reason[0] != '\0') ? reason : "emergency stop";
+    (void)snprintf(hand->estop_reason, sizeof(hand->estop_reason), "%s", text);
     for (uint32_t index = 0U; index < HAND_FINGERS; ++index)
     {
         hand_core_hold(&hand->fingers[index]);
         hand->fingers[index].enabled = false;
     }
+}
+
+void hand_core_estop(hand_core_t *hand)
+{
+    hand_core_estop_reason(hand, "emergency stop");
 }
 
 void hand_core_camera_watchdog(hand_core_t *hand, uint32_t now_ms)
@@ -315,12 +342,12 @@ void hand_core_camera_watchdog(hand_core_t *hand, uint32_t now_ms)
     if ((uint32_t)(now_ms - hand->camera_ms) > CAMERA_TIMEOUT_MS)
     {
         hand->camera_lost = true;
-        for (uint32_t index = 0U; index < HAND_FINGERS; ++index)
+        if (hand->camera_stop)
         {
-            hand_core_hold(&hand->fingers[index]);
-            if (hand->camera_stop)
+            /* STOP behavior halts trajectories immediately; hold keeps the target. */
+            for (uint32_t index = 0U; index < HAND_FINGERS; ++index)
             {
-                hand->fingers[index].enabled = false;
+                hand_core_hold(&hand->fingers[index]);
             }
         }
     }

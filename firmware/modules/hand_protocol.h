@@ -1,8 +1,9 @@
-/* Bounded portable NDJSON request responder for the safe integration stage. */
+/* Bounded portable NDJSON request responder for the hand controller. */
 #ifndef HAND_PROTOCOL_H
 #define HAND_PROTOCOL_H
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include "hand_core.h"
 /**
  * @brief Binds the single-owner controller state used by request dispatch.
@@ -11,13 +12,12 @@
  */
 void hand_protocol_bind(hand_core_t *hand);
 /**
- * @brief Serializes an honest intermediate controller status snapshot.
+ * @brief Serializes the controller status snapshot matching the shared protocol.
  * @param[out] output Caller-owned buffer, changed only as serialization proceeds.
  * @param[in] capacity Buffer size including NUL; at least 8192 recommended.
  * @param[in] now_ms Wrapping timestamp in milliseconds.
  * @return Frame bytes including newline, excluding NUL, or zero on error/truncation.
  * @pre State bound with hand_protocol_bind; single-owner task only.
- * @note Incomplete hardware integration is explicitly reported as controller_ready=false.
  */
 size_t hand_protocol_telemetry(char *output, size_t capacity, uint32_t now_ms);
 /**
@@ -28,12 +28,37 @@ size_t hand_protocol_telemetry(char *output, size_t capacity, uint32_t now_ms);
  * @param[in] now_ms Wrapping millisecond timestamp.
  * @return Response byte count excluding NUL, or zero on invalid pointer/capacity.
  * @note Uses a fixed private parse arena, not heap. Single-owner task only.
- * Supports PING/HELLO/status, global safety/enable controls, MANUAL/CAMERA/SAFE,
- * absolute single/multi targets, OPEN/CLOSE, grip scaling, linear/trapezoid profiles,
- * hold/stop camera loss and presence selection/rescan. Other operations remain
- * unavailable. This incomplete integration has not been hardware validated.
- * Literal top-level id tokens are copied without numeric conversion; escaped id
- * key spellings are not yet supported. Duplicate literal id keys are rejected.
+ * Implements PING/HELLO/status/config/gestures, global and scoped safety/enable,
+ * all modes, absolute/multi targets, JOG, OPEN/CLOSE, poses, gestures, grip and
+ * motion profiles, speeds, RAM calibration and finger selection/rescan.
+ * Literal top-level id tokens are copied without numeric conversion.
  */
 size_t hand_protocol_reply(const char *line, char *output, size_t capacity, uint32_t now_ms);
+/**
+ * @brief Dispatches with normal-response admission; safety commands bypass normal limit.
+ * @param[in] line Borrowed request.
+ * @param[out] output Response destination.
+ * @param[in] capacity Destination bytes.
+ * @param[in] now_ms Current wrapping milliseconds.
+ * @param[in] normal_room False rejects non-safety commands with BUSY before mutation.
+ * @return Serialized response length or zero on serialization failure.
+ * @pre Caller reserves one output slot (including safety reserve) before calling.
+ */
+size_t hand_protocol_reply_admitted(const char *line, char *output, size_t capacity,
+                                   uint32_t now_ms, bool normal_room);
+/**
+ * @brief Snapshots any changed protection, mode, gesture or presence states into
+ * the bounded event queue so rapid transitions are not coalesced under TX backpressure.
+ * @param[in] now_ms Wrapping timestamp in milliseconds.
+ */
+void hand_protocol_poll_events(uint32_t now_ms);
+/**
+ * @brief Emits one queued state-change event as a bounded NDJSON frame.
+ * @param[out] output Borrowed writable destination.
+ * @param[in] capacity Destination bytes including NUL.
+ * @param[in] now_ms Wrapping timestamp milliseconds.
+ * @return Frame bytes excluding NUL, or zero when queue is empty/error.
+ * @pre Controller is bound; single owner. Repeated calls drain queued events.
+ */
+size_t hand_protocol_event(char *output, size_t capacity, uint32_t now_ms);
 #endif /* HAND_PROTOCOL_H */

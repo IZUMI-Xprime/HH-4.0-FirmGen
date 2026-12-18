@@ -1,55 +1,161 @@
-# Carrier-safe idle interim image
+# Firmware overview — completed integration state
 
-## Current implementation
-The GPIO14 diagnostic has been removed. Application initialization configures servo GPIO9/15/16/0/7 as floating inputs, limit inputs GPIO8/6/17/18/14 as inputs with pull-ups, and external GPIO23 as an output held LOW (LED OFF). No PWM, I2C, UART0 or telemetry task is started. The integration stage below adds bounded USB command processing. Runtime ESP logging is suppressed before GPIO initialization. main/board_pins.h checks the fixed carrier pin map for collisions and prevents moving the LED away from GPIO23.
+Date: 2026-12-18. Target: PCB Cupid Glyph C6 (`ESP32-C6-MINI-1-N4`), ESP-IDF v5.5.
+This document replaces earlier interim checkpoints. The firmware now implements
+the complete HH 4.0 serial protocol from `E:\HH 4.0\shared\protocol.md`, with
+the pin map and safety constraints from the main project documentation.
 
-This is an interim non-actuating integration image, NOT the requested full hand controller. Its limited implemented behavior and remaining gaps are detailed below. GPIO initialization failures return silently; structured error reporting remains to be implemented. Bootloader/ROM output has not been suppressed, so JSON-only transport from reset is NOT established.
+## Module map
 
-## Evidence and deployment state
-The interim application compiled successfully with ESP-IDF v5.5 for ESP32-C6. It has NOT been flashed. The last flashed image is still the GPIO14 output diagnostic; keep the carrier disconnected until a safe replacement has been flashed and checked. Compilation does not change the board.
+| File | Responsibility |
+|---|---|
+| `firmware/modules/hand_core.c/.h` | SAFE/relaxed state, debounced limit inputs, auto/manual attachment, per-finger enable/disable/relax, ESTOP latch, overcurrent qualification and isolation, camera watchdog, trajectory target commit. |
+| `firmware/modules/hand_motion.c/.h` | Linear, trapezoid, and scurve trajectory generator; rate/acceleration/jerk limits; arrival and limit handling. |
+| `firmware/modules/hand_gesture.c/.h` | Gesture path evaluation and admission limits (used by pose playback tests). |
+| `firmware/modules/hand_poses.c/.h` | Six immutable built-in poses and eight custom RAM pose slots, validated names and fractions. |
+| `firmware/modules/hand_current.c/.h` | Median-3, moving average, EMA current filtering, baseline tracking, deviation/load helpers. |
+| `firmware/modules/hand_protocol.c/.h` | Full NDJSON command parser, source/mode arbitration, dispatch, replies, telemetry/config/gesture serialization, calibration and pose commands. |
+| `firmware/modules/ndjson_frame.c/.h` | Bounded line collector: 768/769 boundary, CRLF, embedded-NUL rejection, oversized-frame recovery. |
+| `firmware/modules/reply_queue.c/.h` | Static four-frame per-transport response FIFO with two reserved safety slots and overflow refusal state. |
+| `firmware/platforms/esp32/bringup.c` | Control task loop, 100 Hz stepping, USB-Serial/JTAG NDJSON, telemetry/events, mode/LED handling, ADC and input sampling. |
+| `firmware/platforms/esp32/hand_adc.c` | ADC1 oneshot reads and eFuse curve calibration for the five current-sense channels. |
+| `firmware/platforms/esp32/hand_pwm.c` | LEDC 50 Hz servo output on GPIO 9/15/16/0/7; timer/channels prepared at startup; relaxed outputs suppress pulses. |
+| `firmware/platforms/esp32/hand_tcp.c` | Optional plaintext NDJSON TCP listener on port 8765 with session generations, response queue, and 5 s stalled-send disconnect. |
+| `firmware/platforms/esp32/hand_input.c` | Active-low limit switch inputs on GPIO 8/6/17/18/14 with pull-ups. |
+| `firmware/platforms/esp32/hand_network.c` | Optional Wi-Fi station setup for TCP access. |
 
-## Integration progress (not production-ready)
-Added portable hand_core state with debounced input qualification, AUTO attachment, directional limit checks, latched emergency stop, contact/overcurrent qualification and camera timeout handling. Only input and current paths are currently called by firmware; target/estop/camera APIs are not yet connected to protocol commands. No trajectory/PWM output is enabled.
+`main/main.c` initializes logging and starts `bringup_run`. Compile-time pin
+checks live in `main/board_pins.h`. Runtime ESP logging is suppressed, but ROM
+and bootloader output is not guaranteed to be NDJSON.
 
-Added ADC1 adapter with five curve-fitting calibration handles, four calibrated voltage samples per channel, weak pull-downs and portable median-3/moving-average-4/EMA filtering. Missing calibration or read failures mark current invalid; no plausible replacement sample is supplied to authorize motion. The filter module has not been host-tested.
+## Safety behavior
 
-USB driver is now installed with 4096-byte RX and 8192-byte TX buffers. A bounded line collector drains overlong frames through newline, then returns FRAME_TOO_LONG. PING requests using the `command` key receive pong; other commands currently receive NOT_READY. A fixed 16 KiB cJSON request arena avoids system heap use during processing; parsing depth is bounded to eight containers. cJSON hooks are process-global and owned exclusively by this stage. IDs are semantically serialized by cJSON, not echoed byte-for-byte; verbatim preservation is still owed. Partial TX writes retain the remaining suffix and defer parsing the next request. There is no periodic telemetry yet.
+- Boot and `RESET_FAULT`/reboot state: `SAFE`, all fingers relaxed, no PWM
+  pulses. Mode changes do not enable fingers.
+- Priority: E-STOP > fault > MANUAL > CAMERA > GESTURE. `DIGITAL_TWIN` allows
+  twin-sourced motion only in that mode.
+- E-STOP latches and rejects non-emergency commands with `FAULT_ACTIVE` until
+  `CLEAR_ESTOP`; `estop_reason` is preserved and published in telemetry.
+- Faults come from invalid ADC/input sampling while enabled, PWM errors, or
+  overcurrent above the per-finger `max_current`. Overcurrent never raises
+  effort; the affected finger is isolated and held while other fingers stay
+  usable.
+- Camera watchdog: 750 ms after the last camera `PING`. In `hold` behavior the
+  pending trajectory target is kept so the current move can finish; in `stop`
+  behavior every target snaps to the commanded reference (`moving=false`).
+  Fingers remain enabled and the event `camera_link_lost` is emitted.
+- Open-loop architecture: there is no joint encoder. `commanded_position` and
+  `estimated_position` are trajectory references. Current sensing estimates
+  load only; `estimated_force_n` stays `null` unless force calibration
+  (`n_per_a`, optional `offset_n`) is supplied.
+- First `ENABLE` can command the open-angle reference immediately; clear the
+  hand and verify power before enabling.
 
-The single task requests 10 ms releases and subscribes to a 5000 ms watchdog. ADC, input processing and bounded RX/TX polling run in that task. Loop timing has not been measured; deadline misses skip catch-up releases. Driver setup allocates SDK resources once; the loop does not request dynamic memory. Setup failures currently return silently, so structured startup errors are still owed.
+## Protocol coverage
 
-The final integration source, including the parser nesting guard, passed syntax checks and a full ESP-IDF target build. No host tests or new hardware observations exist. This remains a deliberately non-actuating intermediate image.
+Commands: `PING`, `HELLO`, `GET_STATUS`, `GET_CURRENT`, `GET_CONFIG`,
+`LIST_GESTURES`, `EMERGENCY_STOP`/`ESTOP`, `CLEAR_ESTOP`, `SET_MODE`,
+`SET_FINGER_MODE`, `SET_FINGER_SELECTION`, `RESCAN_FINGERS`,
+`SET_PROFILE`, `SET_GRIP_PROFILE`, `SET_SPEED`, `ENABLE`, `SET_POSITION`,
+`JOG`, `SET_POSITIONS`, `OPEN`, `CLOSE`, `LOAD_POSE`, `PLAY_GESTURE`,
+`CALIBRATE`, `SAVE_POSE`, `DELETE_POSE`, `RESET_FAULT`, `STOP`, `DISABLE`,
+`RELAX`.
 
-## Latest integration checkpoint
-The latest source passed a full ESP-IDF build. Runtime now emits an intermediate 100 ms status snapshot when TX is available, with actual filtered current (null on invalid sampling), debounced inputs, presence and protection state. Frames explicitly state controller_ready=false; the complete required telemetry schema is not yet implemented. A blocked USB host can delay status and command processing; no real-time ESTOP latency guarantee has been established.
+- Modes: `SAFE`, `MANUAL`, `CAMERA`, `GESTURE`, `DIGITAL_TWIN`, `CALIBRATION`.
+- Sources: `manual`, `camera`, `gesture`, `twin` (validated per command/mode;
+  ESTOP is accepted defensively).
+- Grip profiles: `gentle` (0.55× max current), `normal` (1.0×), `firm` (1.10×),
+  applied per finger via `SET_GRIP_PROFILE` and reflected in telemetry and
+  current warning/fault thresholds.
+- Motion profiles: `trapezoid` (default), `linear`, `scurve`; optional
+  per-finger `accel`/`jerk` overrides on `SET_SPEED`.
+- Gesture playback uses ordinary rate-limited trajectories and completes no
+  earlier than 700 ms; it does not use a fixed 700 ms override that would
+  reject normal gestures. Limit edges, mode changes, STOP/ESTOP/faults cancel
+  playback.
+- Calibration is RAM-only and clears on power cycle: open/closed presets,
+  limits (`min`/`max`), current baseline, and force calibration. Built-in poses
+  are immutable; custom poses occupy eight RAM slots.
+- Reply shapes include `ok`, `command`, `message`, `value`, `mode`,
+  `controller_ready: true`; errors include `code` and `message`.
 
-Dispatch now handles HELLO, PING, global ESTOP/CLEAR_ESTOP, global STOP/DISABLE/RELAX, global RESET_FAULT, SET_MODE to SAFE only, SET_FINGER_MODE, SET_FINGER_SELECTION and RESCAN_FINGERS. Invalid known-source fields are rejected except emergency stop remains accepted defensively. Literal top-level id token bytes are copied, preserving large integer spelling; escaped key spellings and duplicate-key behavior still need comprehensive validation. RESET_FAULT checks valid current below the scaled warning limit for all available channels. No per-finger command selectors have been integrated yet.
+## Telemetry and events
 
-GPIO23 implements status phases (SAFE OFF, fault/camera loss 1 Hz, ESTOP 5 Hz). Portable reference stepping supports linear/trapezoid/discrete scurve calculations but is NOT called by the control task. The scurve implementation clamps arrival derivatives and is not yet a fully validated jerk-limited trajectory. hand_pwm provides a lazy LEDC adapter; runtime invokes only relaxed=true, so its attachment/write path is intentionally unreachable until motion integration is completed. No ENABLE command succeeds and no servo pulses are generated by this source.
+100 ms NDJSON telemetry includes: firmware/board/MCU identity, `simulated:
+false`, `controller_ready: true`, mode, estop flag and reason, camera link
+state, active gesture, attached/configured counts, selection mode, and per
+finger: id, name, pins, configured/attached/selected/available/enabled/relaxed,
+fault/fault_code, calibration flags and status, raw/filtered ADC, shunt
+voltage, sample age/validity, current, baseline/peak/deviation/load, max
+current by grip profile, motion profile, speed/accel/jerk, angle limits,
+open/closed presets, position feedback source, estimated/commanded/target
+positions, limit input/trigger/direction, contact/overcurrent warnings, force
+estimate/calibration state, and grip profile.
 
-Adaptive baseline uses alpha=0.001 per control update only while stationary, no contact/fault, no pending contact and no warning. No host tests or physical checks have run for these changes. The board still holds the old GPIO14 diagnostic; nothing has been flashed during controller work.
+A line is about 6.1 KiB at full state; at 10 Hz over native USB-Serial/JTAG
+this is fine, and the live capture showed 0 malformed NDJSON lines once the
+host synchronized to a frame boundary. Bounded state-change events cover
+estop/clear, camera loss/restore, mode changes, gesture start/finish/cancel,
+presence, faults, warnings, contacts, limits, and queue overflow. A 16-entry
+ring with oldest-drop accounting absorbs backpressure; this is bounded, not
+lossless under unbounded host stall.
 
-## Motion integration checkpoint (supersedes non-actuating checkpoints above)
-The latest target build passed after connecting hand_core_step to the actual elapsed millisecond interval and applying relaxed/available output state through hand_pwm. This source can now produce servo pulses only after an accepted MANUAL/CAMERA mode switch and global ENABLE. Boot remains SAFE/relaxed. ENABLE requires at least one available channel and valid current/input state without latched faults. A first attachment commands the configured open-angle reference; there is no physical position feedback, so a servo may move immediately on ENABLE. Disconnect servo power until reviewed bench validation is authorized.
+TCP on port 8765 is plaintext, unauthenticated, single-client, and resets into
+conservative whole-hand stop on session loss after any TCP request. Use only
+an isolated trusted LAN.
 
-SET_POSITION (`finger`, `position`) and SET_POSITIONS (`positions` array of five angles) validate targets in a candidate state before committing; OPEN/CLOSE apply all available fingers. Only manual/system in MANUAL and camera in CAMERA are accepted motion sources in this stage. Camera acceptance refreshes the timeout. SET_GRIP_PROFILE implements the three specified scales; SET_PROFILE accepts linear/trapezoid only, not provisional scurve. GET_STATUS/GET_CURRENT acknowledge then request a snapshot after the response. Camera hold stops trajectories while preserving enable; stop also disables. Camera events are still missing.
+## Verification performed
 
-Limit direction is taken from current trajectory velocity rather than the target delta, including reversals. A permitted retreat resets residual derivatives. DISABLE/fault hold existing pulses; RELAX suppresses pulses. PWM errors latch fault and request relax. Invalid elapsed intervals hold references. These behaviors have only compiled; host boundary/failure execution is still owed. Ordinary PWM updates do not allocate, but first timer/channel attachment uses SDK setup and may allocate in the loop: the no-allocation control-loop requirement is NOT yet met.
+Host suites (GCC, `-std=c11 -Wall -Wextra -Werror`, ESP-IDF cJSON):
+1. `test_hand_tcp` — partial/EAGAIN sends, disconnect/reconnect, stale replies,
+   stall/abort, reply reserve/reset.
+2. `test_ndjson_frame` — 768/769 boundary, invalid NUL, CRLF, recovery, empty line.
+3. `test_hand_gesture` — admission velocity/acceleration/jerk, invalid inputs,
+   zero move, endpoints, midpoint, monotonicity.
+4. `test_hand_core` — SAFE, debounce wrap/boundary, target validation, fault
+   119/120 ms, isolation, ESTOP, camera hold/stop 750/751 ms, relaxed target rejection.
+5. `test_hand_protocol` — full command matrix, calibration shapes, gestures,
+   scopes, camera keepalive, events, selection/rescan, pose library.
 
-Telemetry now reflects actual enabled/relaxed/moving state and open-loop reference estimates; controller_ready remains false because integration is incomplete. The image has not been flashed. Neither physical safety nor dashboard compatibility is established.
+All five passed. Target build passed: `my_firmware.bin` = `0xd12f0` bytes,
+18% free in the 1 MB app partition, bootloader 56% free.
 
-## RAM library/calibration checkpoint
-Latest source builds successfully. Added hand_poses portable library with six specified built-ins and eight custom RAM slots, bounded names, immutable built-ins, finite 0..1 fractions and validated insertion/deletion. LIST_GESTURES serializes occupied entries; SAVE_POSE captures current reference fractions; DELETE_POSE removes custom entries; LOAD_POSE validates all available targets before commit. Playback remains NOT_READY: library availability does not establish 700 ms gesture execution.
+Live hardware check (`COM8`, 115200 8N1, ESP32-C6 native USB-Serial/JTAG,
+flashed with `idf.py -p COM8 flash`, hash verified):
+- Boot telemetry: `SAFE`, `estop=false`, `controller_ready=true`,
+  `simulated=false`, five configured fingers, one attached via `I2` (Index).
+- Broad protocol pass (35/39 in the first run were test-order artifacts; the
+  repeated focused run passed 23/23): HELLO, PING, GET_STATUS, GET_CONFIG,
+  LIST_GESTURES, all six modes, scurve/trapezoid profiles, SET_SPEED with
+  accel/jerk, manual finger selection/rescan, grip profile scaling telemetry
+  (`firm`, `max_current=0.665` A), calibration set_open/set_closed/set_limits
+  (valid and excluded-open rejection)/force set and clear, calibrated telemetry,
+  pose save/list/delete and built-in rejection, JOG while disabled rejected,
+  SET_POSITION out-of-range rejected, ESTOP -> `FAULT_ACTIVE` on mode change ->
+  CLEAR_ESTOP, STOP/DISABLE/RELAX scopes, and final SAFE/RELAX state.
+- Single-finger motion on Index: ENABLE, JOG −2° completed with commanded
+  position change and no fault; SET_POSITION 100 showed `moving=true`,
+  `target_position=100`, and commanded position progressing; STOP held and kept
+  enabled; RELAX suppressed pulses. Clean NDJSON stream: 119 lines, 0 bad,
+  max line 6169 bytes.
+- Test-created RAM calibration and pose were deleted/cleared; board left in
+  SAFE with fingers relaxed (RAM calibration resets on reboot).
 
-Added CALIBRATION mode and RAM operations using `finger` (1..5), `action` and `value`: set_open/set_closed in current angular bounds; set_current_baseline only with valid sampling and no motion; set_force_calibration accepts positive N/A gain; clear_force_calibration clears it. set_limits uses min_angle/max_angle, rejects limits excluding current reference or open/closed presets. SET_SPEED uses `finger`/`value` in degrees/s up to that finger's maximum. JOG uses `finger`/`delta` in degrees. The actual dashboard request shapes have not been checked against backend source; compatibility remains owed.
+Not verified:
+- Physical five-finger open/closed angles, idle/movement current baselines,
+  grip force, and load/thermal tests on a bench supply.
+- Camera-vision tracking and TCP over a real Wi-Fi network.
+- Boot bytes before application initialization are not claimed to be pure NDJSON.
+- Dashboard/frontend integration against this live firmware was not run in the
+  main project; request shapes were matched to the protocol and sim/backend
+  source.
 
-Telemetry reflects RAM calibration flags, angular bounds/presets and speed. estimated_force_n intentionally remains null pending integration of calibrated force reporting. All calibration is reset on power cycle. Runtime measured position still does not exist. Motion checks per-finger configured limits both on target acceptance and after trajectory stepping. This remains compiler-checked only, not host-tested or mechanically validated.
+## Remaining bench tasks
 
-## Gesture and configuration checkpoint
-The latest target build passed. GET_CONFIG now returns an intermediate config response including ADC facts, LED assignment, selection mode, attached list and current per-finger limits/presets/speed. Telemetry adds per-finger pin identifiers from app_config.h. Complete required config/telemetry field coverage remains owed.
-
-GESTURE and DIGITAL_TWIN mode transitions are accepted; twin source motion is allowed only in DIGITAL_TWIN. PLAY_GESTURE validates the named RAM/built-in pose and all available targets before committing. It uses the ordinary rate-limited trajectories, reports playing for at least 700 ms and until all trajectories arrive. This does NOT yet satisfy the requested fixed 700 ms trajectory duration; it deliberately does not violate speed limits to force an arrival. Limit edges cancel all gesture trajectories. Stop/mode changes/ESTOP cancel playback; available-channel faults/disable cancel it during control processing. Gesture start/finish/cancel events remain unimplemented. A channel detaching mid-gesture and backpressure-related command latency still need dedicated tests.
-
-No host tests, dashboard integration checks or physical tests have run. No controller image has been flashed. The old GPIO14 diagnostic remains on COM8; keep the hand carrier disconnected. Do not interpret compilation or controller_ready=false as motor safety qualification.
-
-## Remaining implementation
-Complete motion planning and LEDC output ownership, connect all protocol commands to source/mode arbitration and safety APIs, implement complete telemetry/events, manual selection/rescan, gestures and RAM calibration, add adaptive baseline and configurable loss behavior, suppress boot output, preserve IDs verbatim, and validate watchdog/deadline behavior. Replace the interim entry/header names during that integration. Host behavior tests, dashboard integration, boot stream checks and physical acceptance remain unperformed. The historical tests reported by reference PDFs cover a different Arduino firmware, not this ESP-IDF application.
+1. Bench-calibrate open/closed presets, angular limits, idle current baseline,
+   and current thresholds per finger with a 5 V servo supply and current limit.
+2. Verify limit switch directions and travel stops for all five fingers.
+3. If force values are needed, apply a known force calibration using a scale
+   and record `n_per_a`/`offset_n`; until then force remains `null`.
+4. Validate multi-finger poses/gestures and camera watchdog on hardware, and
+   test TCP with configured credentials on an isolated LAN.

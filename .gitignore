@@ -64,6 +64,9 @@ doxygen_*.log
 .refact/
 kb_context.json
 
+# --- Local credentials ------------------------------------------------------
+firmware/configs/app_secrets.h
+
 # --- Editors and OS ---------------------------------------------------------
 .vscode/
 .idea/

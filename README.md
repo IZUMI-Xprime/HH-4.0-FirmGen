@@ -1,18 +1,101 @@
 # HH 4.0 ESP-IDF hand carrier firmware
 
-## Important deployment warning
-The source GPIO14 diagnostic has been removed and a carrier-safe idle image builds successfully. **It has not been flashed: the board still contains the previous GPIO14 blink diagnostic. Keep the carrier disconnected.**
+FirmGen ESP-IDF v5.5 port of the HH 4.0 five-finger hand controller for the
+PCB Cupid Glyph C6 (`ESP32-C6-MINI-1-N4`, 4 MB flash, native USB-Serial/JTAG).
+The firmware implements the protocol in `E:\HH 4.0\shared\protocol.md` and the
+pin map in `E:\HH 4.0\docs\hardware_mapping.md`.
 
-## Interim source behavior
-- GPIO14/I5 and GPIO8/6/17/18: inputs with pull-up.
-- Servo GPIO9/15/16/0/7: floating inputs; no PWM or user-button mapping.
-- External status GPIO23: active-high, initialized OFF.
-- Native USB-Serial/JTAG configuration preserved; no UART0 or I2C initialization.
-- Application log level set to NONE; prior telemetry startup removed.
-- Fixed carrier pin-map compile-time collision check included.
+## Build and flash
 
-This is **not a complete controller**. The latest source now connects open-loop linear/trapezoid trajectories to LEDC and accepts MANUAL/CAMERA mode, global ENABLE, absolute single/multi targets, OPEN/CLOSE and grip scaling. It retains SAFE/relaxed boot and current/input prerequisites. First ENABLE may move a servo immediately to its initial open-angle reference. USB status remains partial and reports `controller_ready:false`. The source now includes six built-in poses plus eight custom RAM slots, LIST_GESTURES/SAVE_POSE/DELETE_POSE/LOAD_POSE, CALIBRATION mode with open/closed/limits/current-baseline/force-coefficient operations, SET_SPEED and JOG. GESTURE/DIGITAL_TWIN modes, pose playback and intermediate GET_CONFIG are now connected. Playback follows configured motion limits and lasts at least 700 ms, not yet the specified fixed 700 ms. Fixed-duration playback, full schema/events, complete mode/source/per-finger commands, boot log suppression and no-allocation first attachment remain outstanding. Host behavior tests and dashboard request-shape compatibility checks are still owed. No host tests or hardware validation have run. The latest target build passed; nothing was flashed. **Keep carrier/servo power disconnected pending reviewed deployment.** See the overview for the full checkpoint and gaps.
+```bash
+idf.py build
+idf.py -p COM8 flash
+idf.py -p COM8 monitor
+```
 
-Configuration: `firmware/configs/app_config.h`. Hardware initialization: `firmware/platforms/esp32/bringup.c`. Entry point: `main/main.c`. References: `sources/HANDOVER.pdf`, `sources/README.pdf`, `sources/hardware_mapping.pdf`. Those references describe an older Arduino implementation; their test results do not verify this ESP-IDF port.
+The build uses the installed ESP-IDF v5.5 tree at
+`E:\FIRMGEN\Prerequisites\06_ESP-IDF\esp-idf-release-v5.5`. The target build
+produces `build/my_firmware.bin` (about `0xd12f0` bytes, 18% app partition free).
 
-Build using the IDE ESP-IDF build action. Flashing requires separate approval. Historical host transport is COM8, native USB-Serial/JTAG at 115200 8N1; actual port must be checked when deploying. No Python, dashboard, CV or digital-twin source has been changed.
+## Host tests
+
+```powershell
+$env:IDF_PATH = 'E:\FIRMGEN\Prerequisites\06_ESP-IDF\esp-idf-release-v5.5'
+./firmware/tests/unit/run_host_tests.ps1
+```
+
+The script compiles the portable modules with host GCC/Clang and the ESP-IDF
+cJSON sources using `-std=c11 -Wall -Wextra -Werror`. It runs five suites:
+NDJSON framing, gesture admission, safety core, platform TCP queue, and the
+protocol command matrix.
+
+## Hardware map
+
+| Function | Pins |
+|---|---|
+| Servo PWM `Servo_1..5` | GPIO 9, 15, 16, 0, 7 (50 Hz LEDC, 500–2500 µs) |
+| Current sense `CS_1..5` | ADC1 GPIO 3, 4, 5, 2, 1 |
+| Limit inputs `I1..I5` | GPIO 8, 6, 17, 18, 14 (active-low, pull-ups) |
+| Status LED | GPIO 23 (active-high, initialized OFF) |
+
+No I2C and no UART0 are used. GPIO14 is input `I5`, not the LED.
+
+## Implemented behavior
+
+- **Safety:** boot and reset into `SAFE` with all fingers relaxed. Priority is
+  E-STOP > hardware fault > MANUAL > CAMERA > GESTURE. E-STOP latches and must
+  be cleared explicitly. Overcurrent never increases effort; each finger is
+  isolated on fault. No force claims are made without a user-supplied
+  calibration.
+- **Motion:** open-loop linear, trapezoid, and scurve trajectories with
+  per-finger speed, acceleration, jerk, angle limits, open/closed presets, and
+  grip profiles (`gentle`, `normal`, `firm`). `commanded_position` and
+  `estimated_position` are trajectory references, not measured angles.
+- **Protocol:** PING (camera keepalive), HELLO, GET_STATUS, GET_CURRENT,
+  GET_CONFIG, LIST_GESTURES, ESTOP, CLEAR_ESTOP, SET_MODE, per-finger mode,
+  selection and rescan, SET_PROFILE, SET_GRIP_PROFILE, SET_SPEED, ENABLE,
+  SET_POSITION, JOG, SET_POSITIONS, OPEN, CLOSE, LOAD_POSE, PLAY_GESTURE,
+  CALIBRATE, SAVE_POSE, DELETE_POSE, RESET_FAULT, STOP, DISABLE, RELAX.
+- **Calibration:** RAM-only, reset on power cycle. Supports open/closed
+  presets, mechanical limits, current baseline, force `n_per_a` and `offset_n`,
+  and clearing force calibration. `estimated_force_n` is published only after
+  force calibration.
+- **Camera watchdog:** 750 ms timeout after `PING`; `hold` keeps the current
+  target reference for trajectory completion, `stop` snaps targets to the
+  commanded reference. Fingers stay enabled.
+- **Telemetry and events:** 100 ms NDJSON telemetry with per-finger pins,
+  current, ADC/filter fields, calibration, motion, faults, grip profile, force,
+  selection state, and bounded state-change events. Telemetry lines are about
+  6.1 KiB each at 115200 8N1 USB-Serial/JTAG.
+- **Transport:** USB-Serial/JTAG NDJSON (primary) and optional Wi-Fi station
+  TCP listener on port 8765. TCP is plaintext and unauthenticated; use only an
+  isolated trusted LAN. `APP_WIFI_ENABLED=0` disables Wi-Fi if credentials are
+  not configured. See `firmware/configs/app_secrets.example.h`.
+- **Response queue:** each transport has a four-frame FIFO with two reserved
+  slots for safety replies. Congested normal requests get `BUSY` with the
+  original ID without side effects; reserve exhaustion latches E-STOP and
+  reports `QUEUE_OVERFLOW`.
+
+## Verification state (2026-12-18)
+
+- Host: all five suites pass with GCC, `-Wall -Wextra -Werror`.
+- Target: ESP-IDF v5.5 ESP32-C6 build passes; image flashed on `COM8`.
+- Live USB (`COM8`, 115200 8N1): clean NDJSON stream, HELLO/PING/GET_STATUS/
+  GET_CONFIG/LIST_GESTURES, mode switches, profiles, speed, finger
+  selection/rescan, grip profile telemetry, pose save/list/delete, calibration
+  actions, ESTOP/CLEAR_ESTOP, and single-finger Index enable/JOG/SET_POSITION/
+  STOP/RELAX all passed against the flashed firmware. Observed commanded
+  position moved on the Index trajectory with no fault.
+- Not physically verified: full five-finger mechanical range/current/load/force
+  calibration, servo power thermal test, camera-vision closed-loop behavior,
+  TCP on a live Wi-Fi network, and boot bytes before the application starts
+  (ROM/bootloader output is not claimed to be NDJSON).
+- Open-loop hardware has no position feedback. Treat movement as unverified
+  against a real mechanical load until bench calibration. On first `ENABLE`
+  a finger may move immediately to its open-angle reference.
+
+Configuration is in `firmware/configs/app_config.h`. Hardware bring-up is in
+`firmware/platforms/esp32/bringup.c`; the entry point is `main/main.c`.
+Sources in `sources/*.pdf` describe the older Arduino implementation; their
+test results do not verify this ESP-IDF port. The main project at
+`E:\HH 4.0` and its dashboard/vision/twin sources were not modified.

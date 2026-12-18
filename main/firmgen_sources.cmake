@@ -6,12 +6,17 @@
 set(APP_SOURCES
     "${FW_ROOT}/modules/hand_core.c"
     "${FW_ROOT}/modules/hand_current.c"
+    "${FW_ROOT}/modules/hand_gesture.c"
     "${FW_ROOT}/modules/hand_motion.c"
     "${FW_ROOT}/modules/hand_poses.c"
     "${FW_ROOT}/modules/hand_protocol.c"
+    "${FW_ROOT}/modules/ndjson_frame.c"
+    "${FW_ROOT}/modules/reply_queue.c"
     "${FW_ROOT}/platforms/esp32/bringup.c"
     "${FW_ROOT}/platforms/esp32/hand_adc.c"
+    "${FW_ROOT}/platforms/esp32/hand_network.c"
     "${FW_ROOT}/platforms/esp32/hand_pwm.c"
+    "${FW_ROOT}/platforms/esp32/hand_tcp.c"
 )
 
 set(FW_INCLUDE_DIRS
