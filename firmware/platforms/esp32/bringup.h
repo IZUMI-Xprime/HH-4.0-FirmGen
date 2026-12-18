@@ -2,7 +2,7 @@
 #ifndef BRINGUP_H
 #define BRINGUP_H
 /**
- * @brief Initializes carrier input-only servo pads, pulled-up limit inputs and LED OFF.
+ * @brief Initializes carrier input-only servo pads, pulled-up presence inputs and LED OFF.
  * @pre Called once in task context before other peripheral initialization.
  * @note Returns after initialization or GPIO failure. Emits no plain-text logs,
  * starts no telemetry and creates no PWM. This is not a hand controller.

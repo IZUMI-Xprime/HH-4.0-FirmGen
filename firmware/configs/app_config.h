@@ -4,7 +4,8 @@
 #define APP_LED_GPIO (23)
 #define APP_LED_ACTIVE_LEVEL (1U)
 #define APP_INPUT_COUNT (5U)
-#define APP_INPUT_GPIOS {8, 6, 17, 18, 14}
+/* Finger limit inputs S1..S5 use wrist connectors L5..L1: I5,I4,I3,I2,I1. */
+#define APP_INPUT_GPIOS {14, 18, 17, 6, 8}
 #define APP_SERVO_GPIOS {9, 15, 16, 0, 7}
 #define APP_CURRENT_GPIOS {3, 4, 5, 2, 1}
 #define APP_CONTROL_PERIOD_MS (10U)

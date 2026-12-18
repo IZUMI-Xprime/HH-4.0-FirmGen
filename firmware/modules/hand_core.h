@@ -32,7 +32,7 @@ typedef struct
 typedef struct
 {
     bool input_low, candidate_low, input_valid, attached, selected, available;
-    bool left_home, limit, fault, warning, contact, enabled, relaxed, moving;
+    bool limit, fault, warning, contact, enabled, relaxed, moving;
     bool current_valid, has_sample, contact_pending, overcurrent_pending;
     int8_t limit_direction;
     uint32_t candidate_ms, contact_ms, overcurrent_ms, sample_ms;
@@ -74,11 +74,12 @@ extern const hand_defaults_t hand_defaults[HAND_FINGERS];
 void hand_core_init(hand_core_t *hand, uint32_t now_ms);
 
 /**
- * @brief Qualifies input levels and updates presence and directional limit stops.
+ * @brief Qualifies input levels and updates finger presence.
  * @param[in,out] hand Initialized single-owner state; NULL is ignored.
  * @param[in] low Borrowed five samples, true for electrical LOW; NULL is ignored.
  * @param[in] now_ms Wrapping milliseconds, calls separated by less than 2^31 ms.
- * @note Requires 20 ms unchanged samples before an initial state or edge is accepted.
+ * @note Requires 20 ms unchanged samples. NO switch closed (LOW) means the finger
+ * is inserted; open (HIGH) means it is released. Inputs never trip a motion limit.
  */
 void hand_core_inputs(hand_core_t *hand, const bool low[HAND_FINGERS], uint32_t now_ms);
 

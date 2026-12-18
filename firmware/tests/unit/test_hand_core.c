@@ -64,6 +64,29 @@ int main(void)
     hand_core_camera_watchdog(&hand, 751U);
     assert(hand.camera_lost && !hand.fingers[0].moving && hand.fingers[0].target_deg == 150.0F);
     assert(hand.fingers[0].enabled && !hand.fingers[0].relaxed);
-    puts("PASS core: SAFE, debounce wrap/boundary, target validation, fault 119/120ms, isolation, ESTOP, camera hold/stop 750/751ms");
+    /* Limit switches are NO presence checks: closed=LOW attached, open=HIGH detached. */
+    hand_core_init(&hand, 0U);
+    hand.mode = HAND_MANUAL;
+    const bool open[5] = {false, false, false, false, false};
+    hand_core_inputs(&hand, open, 0U);
+    hand_core_inputs(&hand, open, 20U);
+    assert(hand.fingers[0].input_valid && !hand.fingers[0].attached && !hand.fingers[0].available);
+    assert(!hand.fingers[0].limit && hand.fingers[0].limit_direction == 0);
+    const bool closed[5] = {true, false, false, false, false};
+    hand_core_inputs(&hand, closed, 21U);
+    hand_core_inputs(&hand, closed, 41U);
+    assert(hand.fingers[0].attached && hand.fingers[0].available);
+    assert(!hand.fingers[0].limit && hand.fingers[0].limit_direction == 0);
+    hand_core_current(&hand, 0U, 0.0F, true, 42U);
+    hand.fingers[0].enabled = true;
+    hand.fingers[0].relaxed = false;
+    assert(hand_core_target(&hand, 0U, 90.0F) == HAND_OK);
+    assert(!hand.fingers[0].limit);
+    hand_core_inputs(&hand, open, 43U);
+    hand_core_inputs(&hand, open, 63U);
+    assert(!hand.fingers[0].attached && !hand.fingers[0].available);
+    assert(!hand.fingers[0].enabled && hand.fingers[0].relaxed);
+    assert(!hand.fingers[0].limit && hand.fingers[0].limit_direction == 0);
+    puts("PASS core: SAFE, debounce wrap/boundary, target validation, fault 119/120ms, isolation, ESTOP, camera hold/stop 750/751ms, presence-only limit inputs");
     return 0;
 }

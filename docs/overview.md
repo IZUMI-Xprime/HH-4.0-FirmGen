@@ -9,7 +9,7 @@ the pin map and safety constraints from the main project documentation.
 
 | File | Responsibility |
 |---|---|
-| `firmware/modules/hand_core.c/.h` | SAFE/relaxed state, debounced limit inputs, auto/manual attachment, per-finger enable/disable/relax, ESTOP latch, overcurrent qualification and isolation, camera watchdog, trajectory target commit. |
+| `firmware/modules/hand_core.c/.h` | SAFE/relaxed state, debounced presence inputs, auto/manual attachment, per-finger enable/disable/relax, ESTOP latch, overcurrent qualification and isolation, camera watchdog, trajectory target commit. |
 | `firmware/modules/hand_motion.c/.h` | Linear, trapezoid, and scurve trajectory generator; rate/acceleration/jerk limits; arrival and limit handling. |
 | `firmware/modules/hand_gesture.c/.h` | Gesture path evaluation and admission limits (used by pose playback tests). |
 | `firmware/modules/hand_poses.c/.h` | Six immutable built-in poses and eight custom RAM pose slots, validated names and fractions. |
@@ -21,7 +21,6 @@ the pin map and safety constraints from the main project documentation.
 | `firmware/platforms/esp32/hand_adc.c` | ADC1 oneshot reads and eFuse curve calibration for the five current-sense channels. |
 | `firmware/platforms/esp32/hand_pwm.c` | LEDC 50 Hz servo output on GPIO 9/15/16/0/7; timer/channels prepared at startup; relaxed outputs suppress pulses. |
 | `firmware/platforms/esp32/hand_tcp.c` | Optional plaintext NDJSON TCP listener on port 8765 with session generations, response queue, and 5 s stalled-send disconnect. |
-| `firmware/platforms/esp32/hand_input.c` | Active-low limit switch inputs on GPIO 8/6/17/18/14 with pull-ups. |
 | `firmware/platforms/esp32/hand_network.c` | Optional Wi-Fi station setup for TCP access. |
 
 `main/main.c` initializes logging and starts `bringup_run`. Compile-time pin
@@ -40,6 +39,11 @@ and bootloader output is not guaranteed to be NDJSON.
   overcurrent above the per-finger `max_current`. Overcurrent never raises
   effort; the affected finger is isolated and held while other fingers stay
   usable.
+- Limit switches are NO presence checks, not travel stops. S1 Thumb uses L5
+  (GPIO14), S2 Index uses L4 (GPIO18), S3 Middle uses L3 (GPIO17), S4 Ring uses
+  L2 (GPIO6), and S5 Little uses L1 (GPIO8). A closed switch (LOW) means the
+  finger is inserted/connected; an open switch (HIGH) means it is released.
+  `limit_triggered` stays false and `limit_direction` stays 0.
 - Camera watchdog: 750 ms after the last camera `PING`. In `hold` behavior the
   pending trajectory target is kept so the current move can finish; in `stop`
   behavior every target snaps to the commanded reference (`moving=false`).
@@ -71,8 +75,7 @@ Commands: `PING`, `HELLO`, `GET_STATUS`, `GET_CURRENT`, `GET_CONFIG`,
   per-finger `accel`/`jerk` overrides on `SET_SPEED`.
 - Gesture playback uses ordinary rate-limited trajectories and completes no
   earlier than 700 ms; it does not use a fixed 700 ms override that would
-  reject normal gestures. Limit edges, mode changes, STOP/ESTOP/faults cancel
-  playback.
+  reject normal gestures. Mode changes, STOP/ESTOP/faults cancel playback.
 - Calibration is RAM-only and clears on power cycle: open/closed presets,
   limits (`min`/`max`), current baseline, and force calibration. Built-in poses
   are immutable; custom poses occupy eight RAM slots.
@@ -123,7 +126,8 @@ All five passed. Target build passed: `my_firmware.bin` = `0xd12f0` bytes,
 Live hardware check (`COM8`, 115200 8N1, ESP32-C6 native USB-Serial/JTAG,
 flashed with `idf.py -p COM8 flash`, hash verified):
 - Boot telemetry: `SAFE`, `estop=false`, `controller_ready=true`,
-  `simulated=false`, five configured fingers, one attached via `I2` (Index).
+  `simulated=false`, five configured fingers, presence inputs mapped S1=L5 ..
+  S5=L1 (`input_gpio` = 14, 18, 17, 6, 8).
 - Broad protocol pass (35/39 in the first run were test-order artifacts; the
   repeated focused run passed 23/23): HELLO, PING, GET_STATUS, GET_CONFIG,
   LIST_GESTURES, all six modes, scurve/trapezoid profiles, SET_SPEED with
@@ -154,7 +158,8 @@ Not verified:
 
 1. Bench-calibrate open/closed presets, angular limits, idle current baseline,
    and current thresholds per finger with a 5 V servo supply and current limit.
-2. Verify limit switch directions and travel stops for all five fingers.
+2. Verify that each NO presence switch closes (LOW) on finger insertion and
+   opens (HIGH) on release for all five wrist connectors.
 3. If force values are needed, apply a known force calibration using a scale
    and record `n_per_a`/`offset_n`; until then force remains `null`.
 4. Validate multi-finger poses/gestures and camera watchdog on hardware, and

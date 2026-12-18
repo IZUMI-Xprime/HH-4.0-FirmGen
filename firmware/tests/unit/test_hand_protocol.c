@@ -48,6 +48,7 @@ int main(void)
     assert(has("\"controller_ready\":true") && has("\"fingers\":5") && has("\"ok\":true"));
     assert(send("{\"command\":\"GET_CONFIG\",\"id\":2}", 0U) > 0U);
     assert(has("\"finger_count\":5") && has("\"attached_fingers\":5") && has("\"servo_gpio\":[9,15,16,0,7]"));
+    assert(has("\"input_gpio\":[14,18,17,6,8]"));
     assert(has("\"finger_select_mode\":\"manual\"") && has("\"max_speed\":140.000"));
     assert(hand_protocol_telemetry(output, sizeof(output), 50U) > 0U);
     assert(has("\"controller_ready\":true") && has("\"attached_fingers\":5") && has("\"configured_fingers\":5"));
@@ -144,6 +145,26 @@ int main(void)
     assert(!hand.manual_selection && hand.fingers[0].available && !hand.fingers[1].available && hand.fingers[2].available);
     assert(send("{\"command\":\"SET_FINGER_MODE\",\"mode\":\"manual\",\"id\":30}", 0U) > 0U);
     assert(hand.manual_selection && !hand.fingers[1].available);
+
+    /* Presence switch: close attaches, open detaches, never a limit trip. */
+    hand_core_init(&hand, 0U);
+    hand_protocol_bind(&hand);
+    const bool closed[5] = {true, false, false, false, false};
+    const bool open[5] = {false, false, false, false, false};
+    hand_core_inputs(&hand, closed, 0U);
+    hand_core_inputs(&hand, closed, 20U);
+    assert(hand.fingers[0].attached && hand.fingers[0].available && !hand.fingers[0].limit);
+    hand_protocol_poll_events(21U);
+    assert(hand_protocol_event(output, sizeof(output), 22U) > 0U);
+    assert(strstr(output, "finger_presence") != NULL && strstr(output, "finger attached") != NULL);
+    hand_core_inputs(&hand, open, 30U);
+    hand_core_inputs(&hand, open, 50U);
+    assert(!hand.fingers[0].attached && !hand.fingers[0].available && !hand.fingers[0].limit);
+    hand_protocol_poll_events(51U);
+    assert(hand_protocol_event(output, sizeof(output), 52U) > 0U);
+    assert(strstr(output, "finger_presence") != NULL && strstr(output, "finger detached") != NULL);
+    assert(hand_protocol_telemetry(output, sizeof(output), 53U) > 0U);
+    assert(has("\"limit_triggered\":false") && has("\"limit_direction\":0"));
 
     /* Calibration actions use the shared protocol shape. */
     ready_hand(&hand, HAND_CALIBRATION);

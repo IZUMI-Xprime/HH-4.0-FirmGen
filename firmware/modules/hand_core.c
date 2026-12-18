@@ -1,4 +1,4 @@
-/* Portable carrier presence, directional limits and per-finger current protection. */
+/* Portable carrier presence detection and per-finger current protection. */
 #include "hand_core.h"
 #include <stdio.h>
 #include <math.h>
@@ -86,45 +86,14 @@ void hand_core_inputs(hand_core_t *hand, const bool low[HAND_FINGERS], uint32_t 
         {
             continue;
         }
-        const bool first = !finger->input_valid;
-        const bool falling = !finger->input_low && low[index];
         finger->input_low = low[index];
         finger->input_valid = true;
-        if (first)
-        {
-            finger->attached = low[index];
-            finger->left_home = !low[index];
-        }
-        else if (!hand->manual_selection && !finger->attached && falling)
-        {
-            finger->attached = true;
-            finger->left_home = false;
-        }
+        /* NO presence switch: closed (LOW) = finger inserted, open (HIGH) = released. */
+        finger->attached = low[index];
+        /* Limit inputs are connection checks only; they never trip a motion stop. */
+        finger->limit = false;
+        finger->limit_direction = 0;
         finger->available = hand->manual_selection ? finger->selected : finger->attached;
-        if (!low[index])
-        {
-            finger->left_home = true;
-            finger->limit = false;
-            finger->limit_direction = 0;
-        }
-        else if (!first && falling && finger->available && finger->left_home)
-        {
-            /* A reversal can still have velocity toward the previous target. */
-            const float velocity = finger->trajectory.velocity_deg_s;
-            finger->limit_direction = velocity > 0.0F ? 1 : (velocity < 0.0F ? -1 : 0);
-            finger->limit = true;
-            if (hand->gesture_playing)
-            {
-                memcpy(hand->gesture_cancel_reason, "limit", 6U);
-                hand->gesture_playing = false;
-                hand->active_gesture[0] = '\0';
-                for (uint32_t other = 0U; other < HAND_FINGERS; ++other)
-                {
-                    hand_core_hold(&hand->fingers[other]);
-                }
-            }
-            hand_core_hold(finger);
-        }
         if (!finger->available)
         {
             hand_core_hold(finger);

@@ -15,7 +15,7 @@ idf.py -p COM8 monitor
 
 The build uses the installed ESP-IDF v5.5 tree at
 `E:\FIRMGEN\Prerequisites\06_ESP-IDF\esp-idf-release-v5.5`. The target build
-produces `build/my_firmware.bin` (about `0xd12f0` bytes, 18% app partition free).
+produces `build/my_firmware.bin` (about `0xd1160` bytes, 18% app partition free).
 
 ## Host tests
 
@@ -35,10 +35,13 @@ protocol command matrix.
 |---|---|
 | Servo PWM `Servo_1..5` | GPIO 9, 15, 16, 0, 7 (50 Hz LEDC, 500–2500 µs) |
 | Current sense `CS_1..5` | ADC1 GPIO 3, 4, 5, 2, 1 |
-| Limit inputs `I1..I5` | GPIO 8, 6, 17, 18, 14 (active-low, pull-ups) |
+| Presence inputs `S1..S5` | S1=L5/GPIO14, S2=L4/GPIO18, S3=L3/GPIO17, S4=L2/GPIO6, S5=L1/GPIO8 (NO switches, active-low, pull-ups) |
 | Status LED | GPIO 23 (active-high, initialized OFF) |
 
-No I2C and no UART0 are used. GPIO14 is input `I5`, not the LED.
+No I2C and no UART0 are used. GPIO14 is input `I5` (S1 Thumb), not the LED.
+The limit switches are presence checks only: an NO switch closes (LOW) when the
+finger is inserted and opens (HIGH) when it is released. The inputs do not act
+as travel stops and do not block motion.
 
 ## Implemented behavior
 

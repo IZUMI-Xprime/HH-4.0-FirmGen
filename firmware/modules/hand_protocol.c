@@ -1263,7 +1263,6 @@ size_t hand_protocol_reply_admitted(const char *line, char *output, size_t capac
                     {
                         hand_finger_t *finger = &controller->fingers[index];
                         finger->attached = finger->input_low;
-                        finger->left_home = !finger->input_low;
                         finger->limit = false;
                         finger->limit_direction = 0;
                     }
