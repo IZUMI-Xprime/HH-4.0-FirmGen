@@ -17,6 +17,8 @@
 #include "hand_protocol.h"
 #include "hand_adc.h"
 #include "hand_pwm.h"
+#include "hand_led_ring.h"
+#include "hand_cal_store.h"
 #include "hand_network.h"
 #include "hand_tcp.h"
 #include "ndjson_frame.h"
@@ -93,21 +95,9 @@ void bringup_run(void)
         hand_startup_error("peripheral_setup");
         return;
     }
-    status = gpio_set_level(APP_LED_GPIO, 0U);
-    if (status != ESP_OK)
-    {
-        hand_startup_error("peripheral_setup");
-        return;
-    }
-    config.pin_bit_mask = UINT64_C(1) << APP_LED_GPIO;
-    config.mode = GPIO_MODE_OUTPUT;
-    config.pull_up_en = GPIO_PULLUP_DISABLE;
-    status = gpio_config(&config);
-    if (status != ESP_OK)
-    {
-        hand_startup_error("peripheral_setup");
-        return;
-    }
+    /* GPIO23 (MI) drives the 16-LED WS2812B ring via RMT. */
+    const bool led_ring_ready = hand_led_ring_init();
+    (void)led_ring_ready;
     usb_serial_jtag_driver_config_t usb = {
         .tx_buffer_size = 8192U,
         .rx_buffer_size = 4096U
@@ -167,6 +157,8 @@ void bringup_run(void)
     }
     hand_core_t hand;
     hand_core_init(&hand, (uint32_t)((uint64_t)esp_timer_get_time() / 1000U));
+    hand_cal_store_load(&hand);
+    hand_protocol_set_cal_save_hook(hand_cal_store_save);
     hand_protocol_bind(&hand);
     uint32_t last_telemetry_ms = (uint32_t)((uint64_t)esp_timer_get_time() / 1000U);
     uint32_t last_control_ms = last_telemetry_ms;
@@ -301,23 +293,7 @@ void bringup_run(void)
         {
             has_fault = has_fault || (hand.fingers[index].available && hand.fingers[index].fault);
         }
-        uint32_t led_level = 0U;
-        if (hand.estop)
-        {
-            led_level = (now_ms / 100U) % 2U;
-        }
-        else if (has_fault || hand.camera_lost)
-        {
-            led_level = (now_ms / 500U) % 2U;
-        }
-        else if (hand.mode != HAND_SAFE)
-        {
-            led_level = 1U;
-        }
-        if (gpio_set_level(APP_LED_GPIO, led_level) != ESP_OK)
-        {
-            hand_core_estop(&hand);
-        }
+        hand_led_ring_update(&hand, has_fault, now_ms);
         for (uint32_t index = 0U; index < APP_INPUT_COUNT; ++index)
         {
             if (!hand_pwm_apply(index, hand.fingers[index].commanded_deg,

@@ -45,6 +45,12 @@ void hand_core_init(hand_core_t *hand, uint32_t now_ms)
     hand->mode = HAND_SAFE;
     hand->scan_pending = true;
     hand->camera_ms = now_ms;
+    hand->led_ring.enabled = true;
+    hand->led_ring.pattern = HAND_LED_STATUS;
+    hand->led_ring.r = 0U;
+    hand->led_ring.g = 170U;
+    hand->led_ring.b = 255U;
+    hand->led_ring.brightness = 80U;
     for (uint32_t index = 0U; index < HAND_FINGERS; ++index)
     {
         hand_finger_t *finger = &hand->fingers[index];
@@ -186,7 +192,9 @@ hand_result_t hand_core_target(hand_core_t *hand, uint32_t index, float target_d
         return HAND_INVALID;
     }
     hand_finger_t *finger = &hand->fingers[index];
-    if ((target_deg < finger->min_deg) || (target_deg > finger->max_deg))
+    const float lo = (hand->mode == HAND_CALIBRATION) ? 0.0F : finger->min_deg;
+    const float hi = (hand->mode == HAND_CALIBRATION) ? 180.0F : finger->max_deg;
+    if ((target_deg < lo) || (target_deg > hi))
     {
         return HAND_INVALID;
     }
@@ -245,8 +253,10 @@ void hand_core_step(hand_core_t *hand, uint32_t elapsed_ms)
             hand_core_hold(finger);
             continue;
         }
-        if ((finger->trajectory.position_deg < finger->min_deg) ||
-            (finger->trajectory.position_deg > finger->max_deg))
+        const float lo = (hand->mode == HAND_CALIBRATION) ? 0.0F : finger->min_deg;
+        const float hi = (hand->mode == HAND_CALIBRATION) ? 180.0F : finger->max_deg;
+        if ((finger->trajectory.position_deg < lo) ||
+            (finger->trajectory.position_deg > hi))
         {
             finger->fault = true;
             finger->enabled = false;

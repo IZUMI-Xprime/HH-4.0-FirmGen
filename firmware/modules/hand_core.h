@@ -10,6 +10,13 @@
 typedef enum { HAND_SAFE, HAND_MANUAL, HAND_CAMERA, HAND_GESTURE, HAND_TWIN, HAND_CALIBRATION } hand_mode_t;
 typedef enum { HAND_GRIP_GENTLE, HAND_GRIP_NORMAL, HAND_GRIP_FIRM } hand_grip_t;
 typedef enum { HAND_OK, HAND_INVALID, HAND_NOT_READY, HAND_DISABLED, HAND_FAULT, HAND_LIMIT, HAND_WRONG_MODE } hand_result_t;
+typedef enum { HAND_LED_OFF, HAND_LED_SOLID, HAND_LED_RAINBOW, HAND_LED_CHASE, HAND_LED_PULSE, HAND_LED_STATUS } hand_led_pattern_t;
+typedef struct
+{
+    bool enabled;
+    hand_led_pattern_t pattern;
+    uint8_t r, g, b, brightness;
+} hand_led_ring_t;
 
 /* Grip profiles scale only speed and protection thresholds; base limits stay authoritative. */
 static inline float hand_grip_speed_scale(hand_grip_t grip)
@@ -60,6 +67,7 @@ typedef struct
     uint32_t gesture_start_ms;
     uint32_t camera_ms;
     char estop_reason[HAND_ESTOP_REASON_BYTES];
+    hand_led_ring_t led_ring;
 } hand_core_t;
 
 /** @brief Immutable per-finger defaults in Thumb through Little order. */

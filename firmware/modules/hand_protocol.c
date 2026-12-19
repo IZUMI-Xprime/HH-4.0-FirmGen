@@ -294,6 +294,13 @@ size_t hand_protocol_event(char *output, size_t capacity, uint32_t now_ms)
     return (size_t)count;
 }
 
+static hand_cal_save_fn cal_save_hook;
+
+void hand_protocol_set_cal_save_hook(hand_cal_save_fn hook)
+{
+    cal_save_hook = hook;
+}
+
 void hand_protocol_bind(hand_core_t *hand)
 {
     controller = hand;
@@ -567,13 +574,20 @@ size_t hand_protocol_telemetry(char *output, size_t capacity, uint32_t now_ms)
     {
         return 0U;
     }
+    static const char *const LED_PATTERN_NAMES[] = {"off", "solid", "rainbow", "chase", "pulse", "status"};
+    const hand_led_ring_t *led = &controller->led_ring;
+    const char *led_pattern = ((unsigned)led->pattern < 6U) ? LED_PATTERN_NAMES[led->pattern] : "solid";
     count = snprintf(output + used, capacity - used,
-        "],\"inputs\":[%s,%s,%s,%s,%s]}\n",
+        "],\"inputs\":[%s,%s,%s,%s,%s],"
+        "\"led_ring\":{\"count\":%u,\"gpio\":%d,\"enabled\":%s,\"pattern\":\"%s\",\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":%u}}\n",
         controller->fingers[0].input_low ? "true" : "false",
         controller->fingers[1].input_low ? "true" : "false",
         controller->fingers[2].input_low ? "true" : "false",
         controller->fingers[3].input_low ? "true" : "false",
-        controller->fingers[4].input_low ? "true" : "false");
+        controller->fingers[4].input_low ? "true" : "false",
+        (unsigned)APP_RING_LED_COUNT, APP_LED_GPIO,
+        led->enabled ? "true" : "false", led_pattern,
+        (unsigned)led->r, (unsigned)led->g, (unsigned)led->b, (unsigned)led->brightness);
     if ((count < 0) || ((size_t)count >= capacity - used))
     {
         return 0U;
@@ -759,7 +773,9 @@ static uint32_t apply_target_skip(hand_core_t *candidate, uint32_t index, float 
         if (*first_code == NULL) *first_code = "NOT_READY";
         return 0U;
     }
-    if (!isfinite(target_deg) || (target_deg < finger->min_deg) || (target_deg > finger->max_deg))
+    const float lo = (candidate->mode == HAND_CALIBRATION) ? 0.0F : finger->min_deg;
+    const float hi = (candidate->mode == HAND_CALIBRATION) ? 180.0F : finger->max_deg;
+    if (!isfinite(target_deg) || (target_deg < lo) || (target_deg > hi))
     {
         if (*first_code == NULL) *first_code = "OUT_OF_RANGE";
         return 0U;
@@ -1101,6 +1117,94 @@ size_t hand_protocol_reply_admitted(const char *line, char *output, size_t capac
                 acknowledged = true;
             }
         }
+        else if (strcmp(command, "SET_LED") == 0)
+        {
+            if (!privileged)
+            {
+                error = "SOURCE_NOT_ALLOWED";
+            }
+            else
+            {
+                hand_led_ring_t next = controller->led_ring;
+                bool valid = true;
+                const cJSON *en_item = cJSON_GetObjectItemCaseSensitive(request, "enabled");
+                const cJSON *on_item = cJSON_GetObjectItemCaseSensitive(request, "on");
+                if (en_item != NULL)
+                {
+                    if (!cJSON_IsBool(en_item)) { valid = false; }
+                    else { next.enabled = cJSON_IsTrue(en_item); }
+                }
+                else if (on_item != NULL)
+                {
+                    if (!cJSON_IsBool(on_item)) { valid = false; }
+                    else { next.enabled = cJSON_IsTrue(on_item); }
+                }
+                const cJSON *pat_item = cJSON_GetObjectItemCaseSensitive(request, "pattern");
+                if (valid && (pat_item != NULL))
+                {
+                    const char *pat = cJSON_GetStringValue(pat_item);
+                    if (pat == NULL) { valid = false; }
+                    else if (strcmp(pat, "off") == 0) { next.pattern = HAND_LED_OFF; next.enabled = false; }
+                    else if (strcmp(pat, "solid") == 0) { next.pattern = HAND_LED_SOLID; }
+                    else if (strcmp(pat, "rainbow") == 0) { next.pattern = HAND_LED_RAINBOW; }
+                    else if (strcmp(pat, "chase") == 0) { next.pattern = HAND_LED_CHASE; }
+                    else if (strcmp(pat, "pulse") == 0) { next.pattern = HAND_LED_PULSE; }
+                    else if (strcmp(pat, "status") == 0) { next.pattern = HAND_LED_STATUS; }
+                    else { valid = false; }
+                }
+                const cJSON *color_item = cJSON_GetObjectItemCaseSensitive(request, "color");
+                if (valid && (color_item != NULL))
+                {
+                    const char *hex = cJSON_GetStringValue(color_item);
+                    unsigned int rv = 0U, gv = 0U, bv = 0U;
+                    if ((hex != NULL) && (hex[0] == '#') && (strlen(hex) == 7U) &&
+                        (sscanf(hex + 1, "%2x%2x%2x", &rv, &gv, &bv) == 3))
+                    {
+                        next.r = (uint8_t)rv;
+                        next.g = (uint8_t)gv;
+                        next.b = (uint8_t)bv;
+                    }
+                    else
+                    {
+                        valid = false;
+                    }
+                }
+                int val = 0;
+                const cJSON *r_item = cJSON_GetObjectItemCaseSensitive(request, "r");
+                const cJSON *g_item = cJSON_GetObjectItemCaseSensitive(request, "g");
+                const cJSON *b_item = cJSON_GetObjectItemCaseSensitive(request, "b");
+                const cJSON *br_item = cJSON_GetObjectItemCaseSensitive(request, "brightness");
+                if (valid && (r_item != NULL))
+                {
+                    if (parse_int_value(r_item, 0, 255, &val)) { next.r = (uint8_t)val; } else { valid = false; }
+                }
+                if (valid && (g_item != NULL))
+                {
+                    if (parse_int_value(g_item, 0, 255, &val)) { next.g = (uint8_t)val; } else { valid = false; }
+                }
+                if (valid && (b_item != NULL))
+                {
+                    if (parse_int_value(b_item, 0, 255, &val)) { next.b = (uint8_t)val; } else { valid = false; }
+                }
+                if (valid && (br_item != NULL))
+                {
+                    if (parse_int_value(br_item, 0, 255, &val)) { next.brightness = (uint8_t)val; } else { valid = false; }
+                }
+                if (!valid)
+                {
+                    error = "INVALID_ARGUMENT";
+                }
+                else
+                {
+                    if (next.enabled && (next.pattern == HAND_LED_OFF))
+                    {
+                        next.pattern = HAND_LED_SOLID;
+                    }
+                    controller->led_ring = next;
+                    acknowledged = true;
+                }
+            }
+        }
         else if (strcmp(command, "CLEAR_ESTOP") == 0)
         {
             if (!privileged)
@@ -1186,6 +1290,18 @@ size_t hand_protocol_reply_admitted(const char *line, char *output, size_t capac
                     controller->gesture_playing = false;
                     controller->active_gesture[0] = '\0';
                     stop_all_trajectories(controller);
+                    if ((controller->mode == HAND_CALIBRATION) && (next_mode != HAND_CALIBRATION))
+                    {
+                        for (uint32_t i = 0U; i < HAND_FINGERS; ++i)
+                        {
+                            hand_finger_t *f = &controller->fingers[i];
+                            if (f->commanded_deg < f->min_deg) f->commanded_deg = f->min_deg;
+                            if (f->commanded_deg > f->max_deg) f->commanded_deg = f->max_deg;
+                            f->target_deg = f->commanded_deg;
+                            f->trajectory.position_deg = f->commanded_deg;
+                            f->trajectory.target_deg = f->commanded_deg;
+                        }
+                    }
                     controller->mode = next_mode;
                 }
                 controller->camera_lost = false;
@@ -1492,9 +1608,11 @@ size_t hand_protocol_reply_admitted(const char *line, char *output, size_t capac
                 float target = (float)value;
                 if (is_jog)
                 {
+                    const float jog_lo = (candidate.mode == HAND_CALIBRATION) ? 0.0F : candidate.fingers[index].min_deg;
+                    const float jog_hi = (candidate.mode == HAND_CALIBRATION) ? 180.0F : candidate.fingers[index].max_deg;
                     target += candidate.fingers[index].target_deg;
-                    if (target < candidate.fingers[index].min_deg) target = candidate.fingers[index].min_deg;
-                    if (target > candidate.fingers[index].max_deg) target = candidate.fingers[index].max_deg;
+                    if (target < jog_lo) target = jog_lo;
+                    if (target > jog_hi) target = jog_hi;
                 }
                 const char *code = NULL;
                 if (apply_target_skip(&candidate, index, target, &code) == 1U)
@@ -1544,7 +1662,9 @@ size_t hand_protocol_reply_admitted(const char *line, char *output, size_t capac
                 {
                     const hand_finger_t *finger = &candidate.fingers[index];
                     const double value = cJSON_GetArrayItem(positions, (int)index)->valuedouble;
-                    if (finger->available && ((value < (double)finger->min_deg) || (value > (double)finger->max_deg)))
+                    const double pos_lo = (candidate.mode == HAND_CALIBRATION) ? 0.0 : (double)finger->min_deg;
+                    const double pos_hi = (candidate.mode == HAND_CALIBRATION) ? 180.0 : (double)finger->max_deg;
+                    if (finger->available && ((value < pos_lo) || (value > pos_hi)))
                     {
                         in_range = false;
                         break;
@@ -1744,7 +1864,7 @@ size_t hand_protocol_reply_admitted(const char *line, char *output, size_t capac
             {
                 error = "SOURCE_NOT_ALLOWED";
             }
-            else if ((action == NULL) || !parse_int_value(id, 1, 5, &finger_id))
+            else if ((action == NULL) || !parse_int_value(id, 0, 5, &finger_id))
             {
                 error = "INVALID_ARGUMENT";
             }
@@ -1752,28 +1872,115 @@ size_t hand_protocol_reply_admitted(const char *line, char *output, size_t capac
             {
                 error = "WRONG_MODE";
             }
-            else if (!controller->fingers[finger_id - 1].available)
+            else if ((strcmp(action, "set_endpoints") == 0))
+            {
+                const cJSON *min_it = cJSON_GetObjectItemCaseSensitive(request, "min");
+                const cJSON *max_it = cJSON_GetObjectItemCaseSensitive(request, "max");
+                const cJSON *open_it = cJSON_GetObjectItemCaseSensitive(request, "open");
+                const cJSON *closed_it = cJSON_GetObjectItemCaseSensitive(request, "closed");
+                if (min_it == NULL) min_it = cJSON_GetObjectItemCaseSensitive(request, "min_angle");
+                if (max_it == NULL) max_it = cJSON_GetObjectItemCaseSensitive(request, "max_angle");
+                if (open_it == NULL) open_it = cJSON_GetObjectItemCaseSensitive(request, "open_angle");
+                if (closed_it == NULL) closed_it = cJSON_GetObjectItemCaseSensitive(request, "closed_angle");
+                double lo = 0.0, hi = 0.0, op = 0.0, cl = 0.0;
+                if (!parse_number_value(min_it, &lo) || !parse_number_value(max_it, &hi) ||
+                    !parse_number_value(open_it, &op) || !parse_number_value(closed_it, &cl))
+                {
+                    error = "INVALID_ARGUMENT";
+                }
+                else if ((lo < 0.0) || (hi > 180.0) || (lo >= hi) ||
+                         (op < lo) || (op > hi) || (cl < lo) || (cl > hi) ||
+                         (fabs(op - cl) < 1.0))
+                {
+                    error = "LIMIT_VIOLATION";
+                }
+                else
+                {
+                    const uint32_t start = (finger_id == 0) ? 0U : (uint32_t)(finger_id - 1);
+                    const uint32_t end = (finger_id == 0) ? HAND_FINGERS : (start + 1U);
+                    for (uint32_t idx = start; idx < end; ++idx)
+                    {
+                        hand_finger_t *f = &controller->fingers[idx];
+                        f->min_deg = (float)lo;
+                        f->max_deg = (float)hi;
+                        f->open_deg = (float)op;
+                        f->closed_deg = (float)cl;
+                        f->open_calibrated = true;
+                        f->closed_calibrated = true;
+                        if (f->commanded_deg < f->min_deg) f->commanded_deg = f->min_deg;
+                        if (f->commanded_deg > f->max_deg) f->commanded_deg = f->max_deg;
+                        f->target_deg = f->commanded_deg;
+                        f->trajectory.position_deg = f->commanded_deg;
+                        f->trajectory.target_deg = f->commanded_deg;
+                        f->trajectory.velocity_deg_s = 0.0F;
+                        f->trajectory.acceleration_deg_s2 = 0.0F;
+                        f->trajectory.moving = false;
+                        f->moving = false;
+                    }
+                    if (cal_save_hook != NULL)
+                    {
+                        cal_save_hook(controller);
+                    }
+                    acknowledged = true;
+                }
+            }
+            else if ((finger_id > 0) && !controller->fingers[finger_id - 1].available)
             {
                 error = "NOT_READY";
             }
             else
             {
-                hand_finger_t *finger = &controller->fingers[finger_id - 1];
+                const uint32_t start = (finger_id == 0) ? 0U : (uint32_t)(finger_id - 1);
+                const uint32_t end = (finger_id == 0) ? HAND_FINGERS : (start + 1U);
                 if ((strcmp(action, "set_open") == 0) || (strcmp(action, "set_closed") == 0))
                 {
-                    if (strcmp(action, "set_open") == 0)
+                    const bool is_open = strcmp(action, "set_open") == 0;
+                    const cJSON *val_it = cJSON_GetObjectItemCaseSensitive(request, "value");
+                    double explicit_val = 0.0;
+                    const bool has_val = val_it != NULL;
+                    if (has_val && (!parse_number_value(val_it, &explicit_val) || explicit_val < 0.0 || explicit_val > 180.0))
                     {
-                        finger->open_deg = finger->commanded_deg;
-                        finger->open_calibrated = true;
+                        error = "INVALID_ARGUMENT";
                     }
                     else
                     {
-                        finger->closed_deg = finger->commanded_deg;
-                        finger->closed_calibrated = true;
+                        uint32_t applied = 0U;
+                        float last_deg = 0.0F;
+                        for (uint32_t idx = start; idx < end; ++idx)
+                        {
+                            hand_finger_t *finger = &controller->fingers[idx];
+                            if ((finger_id == 0) && !finger->available) { continue; }
+                            const float v = has_val ? (float)explicit_val : finger->commanded_deg;
+                            if (v < finger->min_deg) finger->min_deg = v;
+                            if (v > finger->max_deg) finger->max_deg = v;
+                            if (is_open)
+                            {
+                                finger->open_deg = v;
+                                finger->open_calibrated = true;
+                            }
+                            else
+                            {
+                                finger->closed_deg = v;
+                                finger->closed_calibrated = true;
+                            }
+                            last_deg = v;
+                            ++applied;
+                        }
+                        if (applied == 0U)
+                        {
+                            error = "NOT_READY";
+                        }
+                        else
+                        {
+                            if (cal_save_hook != NULL)
+                            {
+                                cal_save_hook(controller);
+                            }
+                            (void)snprintf(value_json, sizeof(value_json), "%.4f", (double)last_deg);
+                            has_value = true;
+                            acknowledged = true;
+                        }
                     }
-                    (void)snprintf(value_json, sizeof(value_json), "%.4f", (double)finger->commanded_deg);
-                    has_value = true;
-                    acknowledged = true;
                 }
                 else if (strcmp(action, "set_limits") == 0)
                 {
@@ -1787,45 +1994,62 @@ size_t hand_protocol_reply_admitted(const char *line, char *output, size_t capac
                     {
                         error = "INVALID_ARGUMENT";
                     }
-                    else if ((lo < 0.0) || (hi > 180.0) || (lo >= hi) ||
-                             (finger->open_deg < lo) || (finger->open_deg > hi) ||
-                             (finger->closed_deg < lo) || (finger->closed_deg > hi) ||
-                             (finger->commanded_deg < lo) || (finger->commanded_deg > hi) ||
-                             (fabs((double)finger->open_deg - (double)finger->closed_deg) < 1.0))
+                    else if ((lo < 0.0) || (hi > 180.0) || (lo >= hi))
                     {
                         error = "LIMIT_VIOLATION";
                     }
                     else
                     {
-                        finger->min_deg = (float)lo;
-                        finger->max_deg = (float)hi;
+                        for (uint32_t idx = start; idx < end; ++idx)
+                        {
+                            hand_finger_t *finger = &controller->fingers[idx];
+                            finger->min_deg = (float)lo;
+                            finger->max_deg = (float)hi;
+                            if (finger->open_deg < finger->min_deg) finger->open_deg = finger->min_deg;
+                            if (finger->open_deg > finger->max_deg) finger->open_deg = finger->max_deg;
+                            if (finger->closed_deg < finger->min_deg) finger->closed_deg = finger->min_deg;
+                            if (finger->closed_deg > finger->max_deg) finger->closed_deg = finger->max_deg;
+                            if (finger->commanded_deg < finger->min_deg) finger->commanded_deg = finger->min_deg;
+                            if (finger->commanded_deg > finger->max_deg) finger->commanded_deg = finger->max_deg;
+                            finger->target_deg = finger->commanded_deg;
+                            finger->trajectory.position_deg = finger->commanded_deg;
+                            finger->trajectory.target_deg = finger->commanded_deg;
+                        }
+                        if (cal_save_hook != NULL)
+                        {
+                            cal_save_hook(controller);
+                        }
                         acknowledged = true;
                     }
                 }
                 else if (strcmp(action, "set_current_baseline") == 0)
                 {
-                    if (finger->moving)
+                    uint32_t applied = 0U;
+                    float last_base = 0.0F;
+                    for (uint32_t idx = start; idx < end; ++idx)
                     {
-                        error = "BUSY";
-                    }
-                    else if (!finger->current_valid)
-                    {
-                        error = "NOT_READY";
-                    }
-                    else
-                    {
+                        hand_finger_t *finger = &controller->fingers[idx];
+                        if ((finger_id == 0) && !finger->available) { continue; }
+                        if (finger->moving) { error = "BUSY"; continue; }
+                        if (!finger->current_valid) { error = "NOT_READY"; continue; }
                         finger->baseline_a = finger->current_a;
                         finger->movement_a = finger->current_a;
                         finger->peak_a = finger->current_a;
                         finger->contact = false;
                         finger->baseline_calibrated = true;
-                        (void)snprintf(value_json, sizeof(value_json), "%.6f", (double)finger->baseline_a);
+                        last_base = finger->baseline_a;
+                        ++applied;
+                    }
+                    if (applied > 0U)
+                    {
+                        (void)snprintf(value_json, sizeof(value_json), "%.6f", (double)last_base);
                         has_value = true;
                         acknowledged = true;
                     }
                 }
-                else if (strcmp(action, "set_force_calibration") == 0)
+                else if ((finger_id > 0) && (strcmp(action, "set_force_calibration") == 0))
                 {
+                    hand_finger_t *finger = &controller->fingers[finger_id - 1];
                     const cJSON *slope_item = cJSON_GetObjectItemCaseSensitive(request, "n_per_a");
                     if (slope_item == NULL) slope_item = cJSON_GetObjectItemCaseSensitive(request, "slope");
                     const cJSON *offset_item = cJSON_GetObjectItemCaseSensitive(request, "offset_n");
@@ -1849,8 +2073,9 @@ size_t hand_protocol_reply_admitted(const char *line, char *output, size_t capac
                         acknowledged = true;
                     }
                 }
-                else if (strcmp(action, "clear_force_calibration") == 0)
+                else if ((finger_id > 0) && (strcmp(action, "clear_force_calibration") == 0))
                 {
+                    hand_finger_t *finger = &controller->fingers[finger_id - 1];
                     finger->force_calibrated = false;
                     finger->force_n_per_a = 0.0F;
                     finger->force_offset_n = 0.0F;

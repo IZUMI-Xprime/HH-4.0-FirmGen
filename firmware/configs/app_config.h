@@ -3,6 +3,7 @@
 #define APP_CONFIG_H
 #define APP_LED_GPIO (23)
 #define APP_LED_ACTIVE_LEVEL (1U)
+#define APP_RING_LED_COUNT (16U)
 #define APP_INPUT_COUNT (5U)
 /* NO presence only: S1..S5 -> L5..L1 (I5,I4,I3,I2,I1); LOW=inserted. */
 #define APP_INPUT_GPIOS {14, 18, 17, 6, 8}

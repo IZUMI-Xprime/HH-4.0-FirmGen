@@ -11,6 +11,9 @@
  * @note Call before parsing in the same task. No ownership transfer or allocation.
  */
 void hand_protocol_bind(hand_core_t *hand);
+/** @brief Optional callback invoked after accepted endpoint calibration updates. */
+typedef void (*hand_cal_save_fn)(const hand_core_t *hand);
+void hand_protocol_set_cal_save_hook(hand_cal_save_fn hook);
 /**
  * @brief Serializes the controller status snapshot matching the shared protocol.
  * @param[out] output Caller-owned buffer, changed only as serialization proceeds.
