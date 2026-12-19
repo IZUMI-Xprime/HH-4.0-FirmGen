@@ -446,28 +446,35 @@ void bringup_run(void)
                 }
             }
         }
-        if (sent >= response_size)
+        /* TCP fanout must progress even when the USB host is not reading. */
+        static char tcp_telemetry[8192];
+        const size_t event_size = hand_protocol_event(tcp_telemetry, sizeof(tcp_telemetry), now_ms);
+        if (event_size > 0U)
         {
-            const size_t event_size = hand_protocol_event(response, sizeof(response), now_ms);
-            if (event_size > 0U)
+            const bool tcp_queued = hand_tcp_publish_event(tcp_telemetry, event_size);
+            (void)tcp_queued; /* Adapter accounts for connected-session event loss. */
+            if (sent >= response_size)
             {
-                const bool tcp_queued = hand_tcp_publish_event(response, event_size);
-                (void)tcp_queued; /* Per-session loss accounting remains pending. */
+                memcpy(response, tcp_telemetry, event_size);
                 response_size = event_size;
                 sent = 0U;
             }
         }
-        if ((sent >= response_size) &&
-            (hand.status_requested || ((uint32_t)(now_ms - last_telemetry_ms) >= APP_TELEMETRY_PERIOD_MS)))
+        if (hand.status_requested || ((uint32_t)(now_ms - last_telemetry_ms) >= APP_TELEMETRY_PERIOD_MS))
         {
-            response_size = hand_protocol_telemetry(response, sizeof(response), now_ms);
+            const size_t telemetry_size = hand_protocol_telemetry(tcp_telemetry, sizeof(tcp_telemetry), now_ms);
             if (tcp_replies.count == 0U)
             {
-                const bool tcp_queued = hand_tcp_publish(response, response_size);
-                (void)tcp_queued; /* Unsent periodic telemetry can be coalesced. */
+                const bool tcp_queued = hand_tcp_publish(tcp_telemetry, telemetry_size);
+                (void)tcp_queued; /* Coalesce telemetry if the bounded TCP mailbox is busy. */
+            }
+            if (sent >= response_size)
+            {
+                memcpy(response, tcp_telemetry, telemetry_size);
+                response_size = telemetry_size;
+                sent = 0U;
             }
             hand.status_requested = false;
-            sent = 0U;
             last_telemetry_ms = now_ms;
         }
         status = esp_task_wdt_reset();

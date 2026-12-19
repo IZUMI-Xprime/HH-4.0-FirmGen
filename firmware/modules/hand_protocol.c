@@ -19,6 +19,9 @@ static union
 } parse_arena;
 static size_t arena_used;
 static hand_core_t *controller;
+/* Platform snapshot bridge; returns no credentials and performs no networking. */
+extern void hand_network_status(bool *connected, char ip[16]);
+extern void hand_network_diagnostics(int *reason, char error[48]);
 static hand_pose_t pose_library[HAND_POSE_CAPACITY];
 static bool poses_initialized;
 static hand_core_t reported;
@@ -432,6 +435,12 @@ size_t hand_protocol_telemetry(char *output, size_t capacity, uint32_t now_ms)
     {
         available_count += controller->fingers[index].available ? 1U : 0U;
     }
+    bool wifi_connected = false;
+    char wifi_ip[16] = {0};
+    hand_network_status(&wifi_connected, wifi_ip);
+    int wifi_reason = 0;
+    char wifi_err[48] = {0};
+    hand_network_diagnostics(&wifi_reason, wifi_err);
     char estop_reason_json[96];
     char active_gesture_json[64];
     json_escape(controller->estop_reason, estop_reason_json, sizeof(estop_reason_json));
@@ -448,11 +457,12 @@ size_t hand_protocol_telemetry(char *output, size_t capacity, uint32_t now_ms)
     int count = snprintf(output, capacity,
         "{\"type\":\"telemetry\",\"protocol\":1,\"firmware\":\"1.0.0\","
         "\"board\":\"PCB Cupid Glyph C6 (GD002)\",\"mcu\":\"Espressif ESP32-C6 (ESP32-C6-MINI-1-N4)\","
-        "\"simulated\":false,\"controller_ready\":true,\"timestamp_ms\":%lu,\"mode\":\"%s\","
+        "\"simulated\":false,\"controller_ready\":true,\"wifi_connected\":%s,\"wifi_ip\":\"%s\",\"wifi_reason\":%d,\"wifi_err\":\"%s\",\"timestamp_ms\":%lu,\"mode\":\"%s\","
         "\"estop\":%s,\"estop_reason\":%s,\"camera_link_lost\":%s,\"position_feedback_available\":false,"
         "\"position_feedback_source\":\"none\",\"finger_select_mode\":\"%s\","
         "\"camera_loss_behavior\":\"%s\",\"gesture_playing\":%s,\"active_gesture\":\"%s\","
         "\"attached_fingers\":%lu,\"configured_fingers\":5,\"fingers\":[",
+        wifi_connected ? "true" : "false", wifi_ip, wifi_reason, wifi_err,
         (unsigned long)now_ms, MODE_NAMES[controller->mode], controller->estop ? "true" : "false",
         estop_reason_field, controller->camera_lost ? "true" : "false",
         controller->manual_selection ? "manual" : "auto", controller->camera_stop ? "stop" : "hold",

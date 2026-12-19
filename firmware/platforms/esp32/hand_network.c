@@ -4,6 +4,7 @@
 #include "esp_timer.h"
 #include <string.h>
 #include <stdint.h>
+#include <stdio.h>
 #include "app_config.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -17,9 +18,65 @@
 static StaticEventGroup_t network_events_storage;
 static EventGroupHandle_t network_events;
 static StaticTask_t reconnect_task_storage;
-static StackType_t reconnect_stack[2048];
+static StackType_t reconnect_stack[6144U / sizeof(StackType_t)];
 static bool attempted;
 static bool started;
+static portMUX_TYPE wifi_status_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool wifi_connected;
+static char wifi_ip[16];
+static int wifi_reason;
+static char wifi_err[48] = "ok";
+
+/** @brief Copies the last disconnection and initialization error under the status lock.
+ * @param[out] reason Last disconnect code, required.
+ * @param[out] error Destination of at least 48 bytes, required.
+ */
+void hand_network_diagnostics(int *reason, char error[48]);
+void hand_network_diagnostics(int *reason, char error[48])
+{
+    if (reason == NULL || error == NULL)
+    {
+        return;
+    }
+    portENTER_CRITICAL(&wifi_status_lock);
+    *reason = wifi_reason;
+    memcpy(error, wifi_err, sizeof(wifi_err));
+    portEXIT_CRITICAL(&wifi_status_lock);
+}
+
+/* Preserve the SDK failure name without enabling plain-text logging. */
+static bool hand_network_record_error(esp_err_t status)
+{
+    if (status != ESP_OK)
+    {
+        char error[48];
+        (void)snprintf(error, sizeof(error), "%s", esp_err_to_name(status));
+        portENTER_CRITICAL(&wifi_status_lock);
+        memcpy(wifi_err, error, sizeof(wifi_err));
+        portEXIT_CRITICAL(&wifi_status_lock);
+        return false;
+    }
+    return true;
+}
+
+/**
+ * @brief Copies a synchronized Wi-Fi telemetry snapshot without SDK calls in serializer.
+ * @param[out] connected Receives IPv4-ready state; required.
+ * @param[out] ip Receives 16-byte NUL-terminated IPv4 string; required.
+ * @note No allocation or wait; called by the single telemetry owner.
+ */
+void hand_network_status(bool *connected, char ip[16]);
+void hand_network_status(bool *connected, char ip[16])
+{
+    if (connected == NULL || ip == NULL)
+    {
+        return;
+    }
+    portENTER_CRITICAL(&wifi_status_lock);
+    *connected = wifi_connected;
+    memcpy(ip, wifi_ip, sizeof(wifi_ip));
+    portEXIT_CRITICAL(&wifi_status_lock);
+}
 #define NETWORK_CONNECTED (1U)
 
 /* Event-group synchronization transfers connection status to the retry owner. */
@@ -29,10 +86,26 @@ static void hand_network_event(void *argument, esp_event_base_t base, int32_t id
     (void)data;
     if ((base == IP_EVENT) && (id == IP_EVENT_STA_GOT_IP))
     {
+        const ip_event_got_ip_t *event = (const ip_event_got_ip_t *)data;
+        char address[16] = {0};
+        if (event != NULL)
+        {
+            (void)snprintf(address, sizeof(address), IPSTR, IP2STR(&event->ip_info.ip));
+        }
+        portENTER_CRITICAL(&wifi_status_lock);
+        wifi_connected = address[0] != 0;
+        memcpy(wifi_ip, address, sizeof(wifi_ip));
+        portEXIT_CRITICAL(&wifi_status_lock);
         (void)xEventGroupSetBits(network_events, NETWORK_CONNECTED);
     }
     else if ((base == WIFI_EVENT) && (id == WIFI_EVENT_STA_DISCONNECTED))
     {
+        portENTER_CRITICAL(&wifi_status_lock);
+        wifi_connected = false;
+        const wifi_event_sta_disconnected_t *event = (const wifi_event_sta_disconnected_t *)data;
+        wifi_reason = event != NULL ? (int)event->reason : 0;
+        wifi_ip[0] = 0;
+        portEXIT_CRITICAL(&wifi_status_lock);
         (void)xEventGroupClearBits(network_events, NETWORK_CONNECTED);
     }
 }
@@ -91,7 +164,16 @@ bool hand_network_start(void)
     {
         return false;
     }
-    if ((nvs_flash_init() != ESP_OK) || (esp_netif_init() != ESP_OK))
+    esp_err_t nvs_status = nvs_flash_init();
+    if (nvs_status == ESP_ERR_NVS_NO_FREE_PAGES || nvs_status == ESP_ERR_NVS_NEW_VERSION_FOUND)
+    {
+        nvs_status = nvs_flash_erase();
+        if (nvs_status == ESP_OK)
+        {
+            nvs_status = nvs_flash_init();
+        }
+    }
+    if (!hand_network_record_error(nvs_status) || !hand_network_record_error(esp_netif_init()))
     {
         return false;
     }
@@ -105,7 +187,7 @@ bool hand_network_start(void)
         return false;
     }
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    if (esp_wifi_init(&init) != ESP_OK)
+    if (!hand_network_record_error(esp_wifi_init(&init)))
     {
         return false;
     }
@@ -117,10 +199,17 @@ bool hand_network_start(void)
     wifi_config_t config = {0};
     memcpy(config.sta.ssid, APP_WIFI_SSID, strlen(APP_WIFI_SSID));
     memcpy(config.sta.password, APP_WIFI_PASSWORD, strlen(APP_WIFI_PASSWORD));
-    config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
-    if ((esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) ||
-        (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) ||
-        (esp_wifi_set_config(WIFI_IF_STA, &config) != ESP_OK) || (esp_wifi_start() != ESP_OK))
+    config.sta.threshold.authmode = WIFI_AUTH_OPEN;
+    config.sta.pmf_cfg.capable = true;
+    config.sta.pmf_cfg.required = false;
+    config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    if ((!hand_network_record_error(esp_wifi_set_storage(WIFI_STORAGE_RAM))) ||
+        (!hand_network_record_error(esp_wifi_set_mode(WIFI_MODE_STA))) ||
+        (!hand_network_record_error(esp_wifi_set_config(WIFI_IF_STA, &config))) || (!hand_network_record_error(esp_wifi_start())))
+    {
+        return false;
+    }
+    if (!hand_network_record_error(esp_wifi_set_ps(WIFI_PS_NONE)))
     {
         return false;
     }

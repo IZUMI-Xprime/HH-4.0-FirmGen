@@ -1,20 +1,20 @@
 {
   "schema": "firmgen.build/1",
-  "source_fingerprint": "40f420636462f415cb8b3e2c2fe2f90baf5e6ef634a4ffb4a4506deb2cdf136b",
+  "source_fingerprint": "24d8c7d56c63caca1ca305df554a0bb9051e00b5e3f4057008f1bfa70552439d",
   "image": "build/my_firmware.elf",
-  "image_sha256": "f8b5154c28068fe5485f169cc882bd8954c3ff20aeb0f26a068a99468d9ccef0",
+  "image_sha256": "7a12493398dce8eccba44ade1e480dc08e12c0ee063f2ef2998ae14f6553cbb9",
   "platform": "espidf",
   "configuration": "E:\\FIRMGEN\\Prerequisites\\06_ESP-IDF\\esp-idf-release-v5.5",
-  "compile_database_sha256": "ddb13777b5a6c0d3b0b3fe18b6bd3bf748e5b0d3945970471815f7780e6b2664",
+  "compile_database_sha256": "c11b05155e121ef873af1b8935c07a112cfab8006f121976dbfece91aae1afa2",
   "metadata_hashes": {
     "build/CMakeCache.txt": "81182d55c4005ecc8051b871f329960493bcf518e5ece1c8892b9bc8a4b2467f",
     "build/CMakeFiles/3.30.2/CMakeCCompiler.cmake": "eb7b87f61e086c3f670b4de1921df3e80aa783df67a307e5afb7e9c8fbaf7325",
-    "build/bootloader/bootloader.bin": "4bfca22d3a45cba82746adc8ad9cf74eb7dd5e4c56e0713be53d034fcdcae7e0",
-    "build/compile_commands.json": "ddb13777b5a6c0d3b0b3fe18b6bd3bf748e5b0d3945970471815f7780e6b2664",
+    "build/bootloader/bootloader.bin": "fcd030934473bed6f90f1b032914fbd48e790d53bfd764d530e1124199a25450",
+    "build/compile_commands.json": "c11b05155e121ef873af1b8935c07a112cfab8006f121976dbfece91aae1afa2",
     "build/flasher_args.json": "73932668d9d02354e6bce656879a2d49d08d0bac1724d9fa7cb10a1adfbb1b48",
-    "build/my_firmware.bin": "7107ce141e76ed13183f3e773f3940dc9e18fce1b8070c5f456337a980d681a3",
+    "build/my_firmware.bin": "708bad33640333b25e35b9de39eb0c36d07540c5a961fcdd29464d8f6f8a5cf6",
     "build/partition_table/partition-table.bin": "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820",
-    "build/project_description.json": "f02b41e17bd9e42625b439fd6a79573434edd175c15d73d463b7564630750cb3"
+    "build/project_description.json": "72868ef8981b726d15da7280ad2eeb265a28708a95e5b48f431ee1fb9f9f659d"
   },
   "compiler_facts": [
     "set(CMAKE_C_COMPILER \"C:/Users/Admin/.espressif/tools/riscv32-esp-elf/esp-14.2.0_20241119/riscv32-esp-elf/bin/riscv32-esp-elf-gcc.exe\")",

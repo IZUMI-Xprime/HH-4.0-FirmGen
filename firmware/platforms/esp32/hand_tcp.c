@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "lwip/sockets.h"
+#include "lwip/tcp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "app_config.h"
@@ -171,7 +172,9 @@ void hand_tcp_poll(unsigned long timestamp_ms)
         const struct sockaddr_in address = {
             .sin_family = AF_INET, .sin_port = htons(APP_TCP_PORT), .sin_addr.s_addr = htonl(INADDR_ANY)
         };
-        if ((fcntl(listener, F_SETFL, O_NONBLOCK) < 0) ||
+        const int reuse = 1;
+        if ((setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) ||
+            (fcntl(listener, F_SETFL, O_NONBLOCK) < 0) ||
             (bind(listener, (const struct sockaddr *)&address, sizeof(address)) < 0) ||
             (listen(listener, 1) < 0))
         {
@@ -187,7 +190,9 @@ void hand_tcp_poll(unsigned long timestamp_ms)
         {
             return;
         }
-        if (fcntl(client, F_SETFL, O_NONBLOCK) < 0)
+        const int no_delay = 1;
+        if ((setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay)) < 0) ||
+            (fcntl(client, F_SETFL, O_NONBLOCK) < 0))
         {
             hand_tcp_disconnect();
             return;

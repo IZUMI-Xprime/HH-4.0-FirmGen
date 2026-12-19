@@ -27,6 +27,14 @@ the pin map and safety constraints from the main project documentation.
 checks live in `main/board_pins.h`. Runtime ESP logging is suppressed, but ROM
 and bootloader output is not guaranteed to be NDJSON.
 
+## Current angular configuration
+
+Current `firmware/modules/hand_core.c` defines all five fingers with minimum
+140°, maximum 180°, open 180° and closed 140°: a 40° swing. Older motion
+observations below are historical and do not establish validation of these
+current mechanical limits. The artifact refresh built the existing source only;
+no test rerun, flash, or new hardware observation was performed.
+
 ## Safety behavior
 
 - Boot and `RESET_FAULT`/reboot state: `SAFE`, all fingers relaxed, no PWM

@@ -43,6 +43,13 @@ The limit switches are presence checks only: an NO switch closes (LOW) when the
 finger is inserted and opens (HIGH) when it is released. The inputs do not act
 as travel stops and do not block motion.
 
+## Current finger travel configuration
+
+All five fingers use **140–180° limits**, a **40° swing**, with **open = 180°**
+and **closed = 140°**, as defined by the current `hand_core.c` defaults.
+Presence-only NO switches use S1–S5 → L5–L1 → GPIO14/18/17/6/8.
+Closed/LOW means inserted; open/HIGH means released. They are not travel stops.
+
 ## Implemented behavior
 
 - **Safety:** boot and reset into `SAFE` with all fingers relaxed. Priority is
